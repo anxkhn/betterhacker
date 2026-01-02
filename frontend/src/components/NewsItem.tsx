@@ -8,6 +8,8 @@ import styles from './NewsItem.module.css';
 import Link from 'next/link';
 import Image from 'next/image';
 import { R2_BUCKET_URL } from '@/config';
+import { preloadImage } from '@/hooks/usePrefetchImages';
+import { useIntersectionObserver } from '@/hooks/useIntersectionObserver';
 
 interface NewsItemProps {
   id: string;
@@ -19,33 +21,53 @@ interface NewsItemProps {
   user: string;
   time: string;
   comments: number;
+  shouldPreloadImage?: boolean;
 }
 
-export default function NewsItem({ id, rank, title, url, domain, points, user, time, comments }: NewsItemProps) {
+export default function NewsItem({
+  id, rank, title, url, domain, points, user, time, comments,
+  shouldPreloadImage = false
+}: NewsItemProps) {
   const [isHovered, setIsHovered] = useState(false);
   const [imageError, setImageError] = useState(false);
+  const [imageLoaded, setImageLoaded] = useState(false);
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
   const [mounted, setMounted] = useState(false);
   const thumbnailPath = `${R2_BUCKET_URL}/${id}.webp`;
   const itemRef = useRef<HTMLDivElement>(null);
+  const hasPreloaded = useRef(false);
+
+  // Preload image when item comes into view
+  const isVisible = useIntersectionObserver(itemRef, {
+    rootMargin: '200px', // Start loading 200px before visible
+    threshold: 0,
+  });
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
+  // Preload image when visible (for items with R2 screenshots)
+  useEffect(() => {
+    if (isVisible && shouldPreloadImage && !hasPreloaded.current) {
+      hasPreloaded.current = true;
+      preloadImage(parseInt(id));
+    }
+  }, [isVisible, shouldPreloadImage, id]);
+
   const [initialY, setInitialY] = useState(0);
   const mouseYDelta = useMotionValue(0);
-  const springY = useSpring(mouseYDelta, { 
-    stiffness: 200, 
-    damping: 25, 
-    mass: 0.5 
+  const springY = useSpring(mouseYDelta, {
+    stiffness: 200,
+    damping: 25,
+    mass: 0.5
   });
 
   const handleMouseEnter = (e: React.MouseEvent) => {
     const yPos = e.clientY - 135;
     setInitialY(yPos);
     mouseYDelta.jump(0);
-    
+
     setMousePos({ x: e.clientX, y: e.clientY });
     setIsHovered(true);
   };
@@ -58,7 +80,7 @@ export default function NewsItem({ id, rank, title, url, domain, points, user, t
 
   return (
     <>
-      <motion.div 
+      <motion.div
         ref={itemRef}
         className={styles.item}
         initial={{ opacity: 0, y: 10 }}
@@ -70,29 +92,29 @@ export default function NewsItem({ id, rank, title, url, domain, points, user, t
         onMouseMove={handleMouseMove}
       >
         <span className={styles.rank}>{rank}.</span>
-        
+
         <div className={styles.voteContainer}>
           <button className={styles.voteBtn}>
-              <Triangle size={12} fill="currentColor" />
+            <Triangle size={12} fill="currentColor" />
           </button>
           <span className={styles.points}>{points}</span>
         </div>
-        
+
         <div className={styles.content}>
           <div className={styles.titleRow}>
-              <Link href={url} className={styles.title}>
-                  {title}
-              </Link>
-              <span className={styles.domain}>({domain})</span>
+            <Link href={url} className={styles.title}>
+              {title}
+            </Link>
+            <span className={styles.domain}>({domain})</span>
           </div>
-          
+
           <div className={styles.meta}>
-              <span>by <Link href="#" className={styles.metaLink}>{user}</Link></span>
-              <span>{time}</span>
-              <span>|</span>
-              <Link href="#" className={styles.metaLink}>hide</Link>
-              <span>|</span>
-              <Link href="#" className={styles.metaLink}>{comments} comments</Link>
+            <span>by <Link href="#" className={styles.metaLink}>{user}</Link></span>
+            <span>{time}</span>
+            <span>|</span>
+            <Link href="#" className={styles.metaLink}>hide</Link>
+            <span>|</span>
+            <Link href="#" className={styles.metaLink}>{comments} comments</Link>
           </div>
         </div>
       </motion.div>
@@ -110,20 +132,25 @@ export default function NewsItem({ id, rank, title, url, domain, points, user, t
               initial={{ opacity: 0, scale: 0.9, x: 20 }}
               animate={{ opacity: 1, scale: 1, x: 0 }}
               exit={{ opacity: 0, scale: 0.9, x: 20 }}
-              transition={{ 
-                type: 'spring', 
-                stiffness: 400, 
+              transition={{
+                type: 'spring',
+                stiffness: 400,
                 damping: 25,
                 mass: 0.8
               }}
             >
-              <Image 
-                src={thumbnailPath} 
-                alt={`Preview of ${title}`} 
-                width={400} 
+              <Image
+                src={thumbnailPath}
+                alt={`Preview of ${title}`}
+                width={400}
                 height={225}
-                loading="lazy"
+                loading="eager"
+                onLoad={() => setImageLoaded(true)}
                 onError={() => setImageError(true)}
+                style={{
+                  opacity: imageLoaded ? 1 : 0,
+                  transition: 'opacity 0.2s ease-in-out'
+                }}
               />
             </motion.div>
           )}
