@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "eslint ."
   },
   "dependencies": {
     "framer-motion": "^12.23.26",
@@ -21,6 +21,7 @@
     "@types/react-dom": "^19.2.3",
     "eslint": "^9.39.2",
     "eslint-config-next": "^16.1.0",
+    "eslint-plugin-react-hooks": "^7.0.1",
     "typescript": "^5.9.3"
   }
 }

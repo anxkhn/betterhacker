@@ -10,12 +10,12 @@
 }
 
 .item:hover {
-  background: #0a0a0a;
+  background: var(--bg-secondary);
 }
 
 .rank {
   font-family: var(--font-mono);
-  color: #666;
+  color: var(--text-muted);
   font-size: 1rem;
   min-width: 1.5rem;
   text-align: left;
@@ -32,7 +32,7 @@
 }
 
 .voteBtn {
-  color: #444;
+  color: var(--text-muted);
   transition: color 0.2s;
   display: flex;
   justify-content: center;
@@ -63,6 +63,15 @@
   flex-wrap: wrap;
 }
 
+/* Semantic heading only. Reset to the inline metrics the plain link used so
+   the row looks exactly as it did before. */
+.titleHeading {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
 .title {
   font-size: 1.125rem;
   font-weight: 600;
@@ -73,13 +82,13 @@
 
 .domain {
   font-size: 0.875rem;
-  color: #666;
+  color: var(--text-muted);
   font-family: var(--font-mono);
 }
 
 .meta {
   font-size: 0.75rem;
-  color: #888;
+  color: var(--text-secondary);
   font-family: var(--font-mono);
   display: flex;
   align-items: center;
@@ -89,7 +98,7 @@
 }
 
 .metaLink {
-  color: #888;
+  color: var(--text-secondary);
   text-decoration: none;
 }
 
@@ -98,9 +107,18 @@
   color: var(--text-primary);
 }
 
-.preview {
+/* Positioning shell. Follows the pointer through transforms only, so the
+   per-frame updates stay on the compositor. */
+.previewAnchor {
+  position: fixed;
+  top: 0;
+  left: 0;
   z-index: 9999;
-  background: linear-gradient(145deg, #0f0f0f, #0a0a0a);
+  pointer-events: none;
+}
+
+.preview {
+  background: linear-gradient(145deg, #0f0f0f, var(--bg-secondary));
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 12px;
   overflow: hidden;
@@ -108,13 +126,6 @@
     0 4px 6px rgba(0, 0, 0, 0.3),
     0 12px 24px rgba(0, 0, 0, 0.5),
     0 24px 48px rgba(0, 0, 0, 0.4);
-  pointer-events: none;
-}
-
-.potalPreview {
-  composes: preview;
-  position: fixed;
-  top: 0;
   pointer-events: none;
 }
 

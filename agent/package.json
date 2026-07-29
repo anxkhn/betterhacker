@@ -1,0 +1,19 @@
+{
+  "name": "betterhacker-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local Playwright renderer for BetterHacker. Claims screenshot jobs from the Worker, renders them for free, uploads the result.",
+  "scripts": {
+    "start": "node --experimental-strip-types src/index.ts",
+    "once": "node --experimental-strip-types src/index.ts --once",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "playwright": "^1.56.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.0"
+  }
+}

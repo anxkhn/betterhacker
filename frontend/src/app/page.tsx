@@ -1,18 +1,47 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import styles from "./page.module.css";
-import { HNItem, getTopStoryIds, getItem } from "@/hn-api";
+import { HNItem, getTopStoryIds, getItem, getStoriesFromIds } from "@/hn-api";
 import { R2_STORIES_JSON_URL } from "@/config";
 import { usePrefetchImages } from "@/hooks/usePrefetchImages";
 import StoryList from "@/components/StoryList";
 
+const FALLBACK_COUNT = 100;
+const BATCH_SIZE = 30;
+
+function dedupeById(stories: HNItem[]): HNItem[] {
+  const seen = new Set<number>();
+  const unique: HNItem[] = [];
+  for (const story of stories) {
+    if (!story || typeof story.id !== 'number' || seen.has(story.id)) continue;
+    seen.add(story.id);
+    unique.push(story);
+  }
+  return unique;
+}
+
 export default function Home() {
   const [r2Stories, setR2Stories] = useState<HNItem[]>([]);
   const [apiStories, setApiStories] = useState<HNItem[]>([]);
-  const [allStoryIds, setAllStoryIds] = useState<number[]>([]);
+  // Ids from the live topstories ranking that we have not requested yet.
+  // stories.json is an older, capped snapshot rather than a prefix of this
+  // ranking, so ids already covered by it are removed up front instead of
+  // being skipped by offset.
+  const [remainingIds, setRemainingIds] = useState<number[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+
+  // Mirrors of the values loadMoreFromApi needs. Kept in refs so the callback
+  // keeps a stable identity: it is a dependency of an effect in StoryList that
+  // calls it, and a fresh identity per batch would make that effect re-fire and
+  // walk the whole ranking without any user scrolling.
+  const loadingMoreRef = useRef(false);
+  const apiStoriesRef = useRef<HNItem[]>([]);
+  const loadedIdsRef = useRef<Set<number>>(new Set());
+  const remainingIdsRef = useRef<number[]>([]);
 
   // Prefetch the first 50 screenshots. Images are content-addressed by URL
   // hash, so we prefetch the keys the Worker published rather than deriving
@@ -26,76 +55,152 @@ export default function Home() {
 
   // Initial load from R2 (with fallback to HN API)
   useEffect(() => {
-    async function loadInitial() {
-      let stories: HNItem[] = [];
+    let cancelled = false;
 
-      try {
-        // Try R2 JSON first (fast CDN)
-        const res = await fetch(R2_STORIES_JSON_URL, {
-          cache: 'no-store'
-        });
-        if (res.ok) {
-          stories = await res.json();
-        }
-      } catch (error) {
+    async function loadInitial() {
+      setLoading(true);
+      setError(null);
+
+      // stories.json and the topstories ranking are independent, so request
+      // them concurrently rather than one after the other.
+      const [r2Result, idsResult] = await Promise.allSettled([
+        fetch(R2_STORIES_JSON_URL, { cache: 'no-store' }).then(res => {
+          if (!res.ok) throw new Error(`stories.json responded ${res.status}`);
+          return res.json();
+        }),
+        getTopStoryIds(),
+      ]);
+      if (cancelled) return;
+
+      let stories: HNItem[] = [];
+      let r2Failed = true;
+      if (r2Result.status === 'fulfilled' && Array.isArray(r2Result.value)) {
+        stories = r2Result.value;
+        r2Failed = false;
+      } else {
         console.log('R2 JSON not available, will use HN API');
       }
 
-      // Fallback to HN API if R2 failed or returned empty
-      if (stories.length === 0) {
-        const { getTopStories } = await import('@/hn-api');
-        stories = await getTopStories(100);
+      let ids: number[] = [];
+      let apiFailed = false;
+      if (idsResult.status === 'fulfilled') {
+        ids = idsResult.value;
+      } else {
+        apiFailed = true;
+        console.error('Failed to load story IDs:', idsResult.reason);
       }
 
-      setR2Stories(stories);
-
-      // Get all story IDs for infinite scroll
-      try {
-        const ids = await getTopStoryIds();
-        setAllStoryIds(ids);
-      } catch (error) {
-        console.error('Failed to load story IDs:', error);
+      // Fallback to the HN API if R2 failed or returned empty. The ranking was
+      // already fetched above, so hydrate straight from it instead of calling
+      // getTopStories, which would request topstories.json a second time.
+      if (stories.length === 0 && ids.length > 0) {
+        try {
+          stories = await getStoriesFromIds(ids.slice(0, FALLBACK_COUNT));
+        } catch (err) {
+          apiFailed = true;
+          console.error('Failed to load stories from HN API:', err);
+        }
+        if (cancelled) return;
       }
 
+      const uniqueStories = dedupeById(stories);
+      const loadedIds = new Set(uniqueStories.map(s => s.id));
+      const pending = ids.filter(id => !loadedIds.has(id));
+
+      loadedIdsRef.current = loadedIds;
+      apiStoriesRef.current = [];
+      remainingIdsRef.current = pending;
+
+      setR2Stories(uniqueStories);
+      setApiStories([]);
+      setRemainingIds(pending);
+      if (uniqueStories.length === 0 && r2Failed && apiFailed) {
+        setError('Could not reach the story feed or the Hacker News API.');
+      }
       setLoading(false);
     }
 
     loadInitial();
-  }, []);
 
-  // Load more stories from HN API (after R2's 100)
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
+
+  // Load more stories from the HN API. Referentially stable by design; all
+  // mutable inputs are read from refs.
   const loadMoreFromApi = useCallback(async () => {
-    if (loadingMore) return;
+    if (loadingMoreRef.current) return;
 
-    const totalLoaded = r2Stories.length + apiStories.length;
-    if (totalLoaded >= allStoryIds.length) return;
+    const nextIds = remainingIdsRef.current.slice(0, BATCH_SIZE);
+    if (nextIds.length === 0) return;
 
+    // Consume the batch up front. Ids that resolve to a dead, deleted or
+    // non-story item never come back, and must not be retried forever.
+    const rest = remainingIdsRef.current.slice(nextIds.length);
+    remainingIdsRef.current = rest;
+    loadingMoreRef.current = true;
+    setRemainingIds(rest);
     setLoadingMore(true);
 
     try {
-      // Get next batch of 30 IDs
-      const nextIds = allStoryIds.slice(totalLoaded, totalLoaded + 30);
-      const promises = nextIds.map(id => getItem(id));
-      const results = await Promise.all(promises);
+      const results = await Promise.all(nextIds.map(id => getItem(id)));
       const validItems = results.filter((item): item is HNItem => item !== null);
+      const fresh = validItems.filter(item => !loadedIdsRef.current.has(item.id));
+      for (const item of fresh) loadedIdsRef.current.add(item.id);
 
-      setApiStories(prev => [...prev, ...validItems]);
-    } catch (error) {
-      console.error('Failed to load more stories:', error);
+      if (fresh.length > 0) {
+        const next = [...apiStoriesRef.current, ...fresh];
+        apiStoriesRef.current = next;
+        setApiStories(next);
+      }
+    } catch (err) {
+      console.error('Failed to load more stories:', err);
     } finally {
+      loadingMoreRef.current = false;
       setLoadingMore(false);
     }
-  }, [allStoryIds, r2Stories.length, apiStories.length, loadingMore]);
+  }, []);
+
+  const handleRetry = useCallback(() => {
+    setReloadKey(key => key + 1);
+  }, []);
 
   if (loading) {
     return (
       <div className={styles.container}>
-        <div className={styles.loading}>Loading top stories...</div>
+        <div className={styles.loading} role="status" aria-live="polite">
+          Loading top stories...
+        </div>
       </div>
     );
   }
 
-  const allItems = [...r2Stories, ...apiStories];
+  if (error) {
+    return (
+      <div className={styles.container}>
+        <div className={styles.message} role="alert">
+          <p className={styles.messageText}>{error}</p>
+          <button type="button" className={styles.retryBtn} onClick={handleRetry}>
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (r2Stories.length === 0 && apiStories.length === 0) {
+    return (
+      <div className={styles.container}>
+        <div className={styles.message}>
+          <p className={styles.messageText}>No stories right now. Check back shortly.</p>
+          <button type="button" className={styles.retryBtn} onClick={handleRetry}>
+            Reload
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={styles.container}>
@@ -104,7 +209,7 @@ export default function Home() {
         apiStories={apiStories}
         onLoadMore={loadMoreFromApi}
         loadingMore={loadingMore}
-        hasMore={r2Stories.length + apiStories.length < allStoryIds.length}
+        hasMore={remainingIds.length > 0}
       />
     </div>
   );

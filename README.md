@@ -1,325 +1,260 @@
 # BetterHacker
 
-A fully decoupled, Cloudflare-native Hacker News frontend with automated screenshot generation.
+A Hacker News frontend with automatic screenshot previews, running at **$0/month**.
+
+The interesting part is the renderer. Screenshots are the only expensive thing
+here, so the work is split between a free local renderer and a metered cloud
+backstop, with a shared job queue deciding which one gets each URL.
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                    Cloudflare Pages                     │
-│                   (Static Frontend)                     │
-│  • Next.js static export                                │
-│  • Reads stories.json from R2                           │
-│  • Images loaded from R2 via the `shot` key             │
-└────────────────┬────────────────────────────────────────┘
-                 │ fetches stories.json + images
-                 ↓
-┌─────────────────────────────────────────────────────────┐
-│                    Cloudflare R2                        │
-│                 (Object Storage)                        │
-│  • stories.json      - front page + screenshot keys     │
-│  • shots/{key}.webp  - one object per unique URL        │
-└────────────────↑────────────────────────────────────────┘
-                 │ uploads
-┌────────────────┴────────────────────────────────────────┐
-│                 Cloudflare Workers                      │
-│              (Scheduled Screenshot Generator)           │
-│  • Cron every minute, processes only the delta          │
-│  • Browser Run Quick Actions for capture                │
-│  • D1 for URL-keyed dedupe, retry backoff, tombstones   │
-│  • Hard daily browser-time budget                       │
-└────────────────┬────────────────────────────────────────┘
-                 │
-                 ↓
-┌─────────────────────────────────────────────────────────┐
-│                Cloudflare D1 (SQLite)                   │
-│  • shots    - per-URL capture state                     │
-│  • stories  - cached HN item metadata                   │
-│  • budget   - browser-ms spent per UTC day              │
-└─────────────────────────────────────────────────────────┘
+                     ┌───────────────────────────────┐
+                     │   Cloudflare Worker (brain)   │
+                     │   cron: every minute          │
+                     │   • reads HN front page       │
+                     │   • dedupes URLs, enqueues    │
+                     │   • serves the job queue      │
+                     │   • backstop renderer         │
+                     └───┬───────────────────────┬───┘
+                         │                       │
+              claim/complete (HTTPS)             │ Browser Run
+                         │                       │ (metered, backstop only)
+              ┌──────────┴──────────┐            │
+              │  Local agent        │            │
+              │  Playwright+Chrome  │            │
+              │  FREE, ~1.4 shots/s │            │
+              │  (while Mac awake)  │            │
+              └──────────┬──────────┘            │
+                         │                       │
+                         └──────────┬────────────┘
+                                    ▼
+                   ┌────────────────────────────────┐
+                   │  Cloudflare D1  │  R2          │
+                   │  queue + state  │  webp + json │
+                   └────────────────────────┬───────┘
+                                            ▼
+                              ┌──────────────────────────┐
+                              │  Cloudflare Pages        │
+                              │  Next.js static export   │
+                              └──────────────────────────┘
 ```
 
-## Key design principles
+### How the two renderers split work
 
-1. **Dedupe by URL, not by story id.** Reposts are common on HN. The same
-   article appears under several story ids, and id-keyed storage re-renders the
-   identical page every time. Screenshots are keyed by
-   `sha256(normalized_url)[:20]`, so each distinct page is rendered exactly once.
-2. **Never retry forever.** Every failure is recorded with exponential backoff
-   and tombstoned after `MAX_ATTEMPTS`. Without this, one permanently dead URL
-   is retried on every cron tick for as long as it sits on the front page.
-3. **Delta processing.** A tick that finds nothing new costs about two D1
-   queries and one edge-cached fetch. That is what makes a 1-minute cron
-   affordable, and a 1-minute cron is what makes capture near-realtime.
-4. **Budget before spend.** The Worker stops when the daily browser-time
-   ceiling is reached, rather than discovering the overage on the invoice.
-5. **R2 as contract.** `stories.json` is the only thing the frontend needs.
+A job sits in the queue as `pending`. The local agent long-polls and claims it
+within a second or two, renders it for free, and uploads. If no agent is online,
+the job goes unclaimed; after `BACKSTOP_DELAY_SEC` (default 180s) the Worker
+renders it itself using Browser Run.
 
-## Project structure
+| | Local agent | Browser Run backstop |
+|---|---|---|
+| Cost | free, unlimited | 10 min/day on Workers Free |
+| Throughput | ~1.4 shots/sec (measured, M5) | 1 request per 10s |
+| Available | only while the machine is awake | always |
+
+Neither covers the job alone. Together they cost nothing and the site never goes
+stale. Closing your laptop degrades throughput, not correctness.
+
+## Design decisions worth knowing
+
+**Screenshots are keyed by URL, not story id.** The R2 key is
+`shots/{sha256(normalized_url)[:20]}.webp`. Reposts are common on HN, and the
+same article routinely appears under several story ids. Keying by id would
+re-render and re-store the identical page every time. Normalization strips
+tracking params, `www.`, trailing slashes and fragments, and sorts the query, so
+`http://WWW.Example.com/post/?utm_source=hn#intro` and `https://example.com/post`
+collapse to one key.
+
+**Failures are tombstoned.** Every failure gets exponential backoff (5m, 20m,
+80m, capped at 24h) and is marked `dead` after `MAX_ATTEMPTS`. A story sits on
+the front page for 12-24 hours; without this, one dead URL is retried on every
+tick for that entire window. This is the single most important cost control in
+the project.
+
+**Leases, not locks.** A claimed job carries a 120s lease. If the agent's machine
+sleeps mid-render, the lease expires and the Worker returns the job to the pool.
+
+**Only the delta is processed.** HN item metadata is cached in D1, so a typical
+tick makes one edge-cached fetch and a few indexed queries. That is what makes a
+1-minute cron affordable, and a 1-minute cron is what makes this near-realtime.
+
+**The frontend never derives image paths.** Each story in `stories.json` carries
+an opaque `shot` key. The renderer can change its key scheme without touching the
+UI.
+
+## Limits this design is shaped around
+
+### Workers Free
+
+| Feature | Limit |
+|---|---|
+| Requests | 100,000/day |
+| CPU time per invocation | 10 ms |
+| **External** subrequests (`fetch()` to the internet) | **50** per invocation |
+| **Internal** subrequests (R2, D1, KV) | **1,000** per invocation |
+| Simultaneous outgoing connections | 6 |
+| Cron triggers per account | 5 |
+
+Those are two separate subrequest counters, which is easy to get wrong. HN item
+lookups are external, so they are the scarce resource; R2 and D1 calls are not.
+Caching item metadata in D1 is what keeps a tick at 1-2 external subrequests
+instead of 100.
+
+### Browser Run (Workers Free)
+
+| Feature | Limit |
+|---|---|
+| Browser hours | **10 minutes per day** |
+| Quick Actions requests | 1 per 10 seconds |
+| Concurrent browsers (Sessions only) | 3 |
+| Browser idle timeout | 60s (up to 10 min via `keep_alive`) |
+
+Billing on the paid plan is $0.09/browser-hour, i.e. $0.000025/second, so cost
+reduces entirely to seconds-per-screenshot. The capture config
+(`domcontentloaded`, 8s ceiling, 1.2s settle, `deviceScaleFactor: 1`) targets
+~2.5s, or about **$0.10 per 1,000** if you ever leave the free tier. Using
+`networkidle2` with a 15-30s timeout costs 3-6x more, because third-party pages
+with ad refresh loops frequently never reach network idle and pay the full
+timeout.
+
+### D1 Free / R2 Free
+
+D1: 5M rows read/day, 100k written/day, 5 GB, 50 queries per invocation, 100
+bound params per query (queries are chunked accordingly). R2: 10 GB, 1M Class A,
+10M Class B, **zero egress**. At ~60 KB per screenshot, 10 GB holds ~170,000
+unique pages.
+
+## Repository layout
 
 ```
 betterhacker/
-├── backend/                 # Cloudflare Worker
+├── backend/              # Cloudflare Worker
 │   ├── src/
-│   │   ├── index.ts         # Cron orchestration, budget guard, publishing
-│   │   ├── hn-api.ts        # HN client (batched, subrequest-budget aware)
-│   │   ├── screenshot.ts    # Quick Actions + Browser Session fallback
-│   │   ├── store.ts         # D1 access layer (batched queries)
-│   │   └── url-key.ts       # URL normalization + content-addressed keys
-│   ├── schema.sql           # D1 schema
+│   │   ├── index.ts      # cron tick, job queue API, backstop
+│   │   ├── store.ts      # D1 access layer (batched, indexed)
+│   │   ├── screenshot.ts # Quick Actions + Browser Session fallback
+│   │   ├── url-key.ts    # URL normalization + content-addressed keys
+│   │   └── hn-api.ts     # HN client, subrequest-budget aware
+│   ├── schema.sql
 │   └── wrangler.jsonc
 │
-├── frontend/                # Next.js static site
-│   └── src/
-│       ├── app/             # Pages and layouts
-│       ├── components/      # React components
-│       └── config.ts        # R2 bucket URL
+├── agent/                # Local renderer (no Docker, no build step)
+│   ├── src/index.ts      # claim/render/upload loop
+│   ├── src/render.ts     # Playwright pool driving system Chrome
+│   └── com.betterhacker.agent.plist
 │
-└── README.md
+└── frontend/             # Next.js static export
+    └── src/
 ```
-
-## Browser Run: how capture actually works
-
-There are three ways to reach a headless browser on Cloudflare. They differ in
-billing, which is the whole story.
-
-| | What it is | Billed for | Runs on |
-|---|---|---|---|
-| **Quick Actions** | Stateless `env.BROWSER.quickAction('screenshot', …)` or the REST `/screenshot` endpoint | Browser hours **only** | Workers |
-| **`@cloudflare/puppeteer`** | Cloudflare's fork of `puppeteer-core`, adapted to the Workers runtime. `puppeteer.launch(env.BROWSER)` | Browser hours **+ concurrent browsers** | Workers |
-| **`puppeteer-core`** | Stock npm Puppeteer with no bundled Chromium. Connects to a browser you supply | Whatever you host it on | Node, **not** Workers |
-
-Both Cloudflare options use the same `browser` binding, so a Worker can call
-either from the same code path. `puppeteer-core` is the Node-side library and is
-what you would use against a self-hosted Chrome or a third-party CDP endpoint.
-
-This project uses a two-tier strategy in `src/screenshot.ts`:
-
-- **Tier 1 — Quick Actions.** The default. No concurrency charge, no browser
-  launch to pay for, and no per-instance rate limit beyond the plan's request
-  cap. Handles the overwhelming majority of HN links.
-- **Tier 2 — Browser Sessions (`@cloudflare/puppeteer`).** Full CDP control, for
-  pages that need interaction before they are worth capturing (cookie walls,
-  lazy-loaded hero images). Only attempted on a URL's **final** retry, because
-  a fallback doubles the browser time spent on a URL that is failing anyway.
-
-A fallback is only safe in combination with tombstoning. Retrying a bad URL
-through two tiers with no attempt cap is worse than having no fallback at all.
-
-## Limits and cost
-
-### Browser Run
-
-| Feature | Workers Free | Workers Paid |
-|---|---|---|
-| Browser hours | **10 minutes per day** | 10 hours/month included, then **$0.09/hour** |
-| Concurrent browsers (Sessions only) | 3 | 10 included, then $2.00/browser |
-| New browser instances (Sessions only) | 1 per 20s | 1 per second |
-| Quick Actions requests | **1 per 10 seconds** | 10 per second |
-| Browser idle timeout | 60s (up to 10 min via `keep_alive`) | same |
-
-Billing is per browser-second, totalled daily and rounded to the nearest hour
-monthly. So the cost model reduces to seconds-per-screenshot:
-
-```
-$0.09 / 3600s = $0.000025 per browser-second
-
-2.5 s/shot  ->  $0.0625 per 1,000
-4   s/shot  ->  $0.10   per 1,000
-15  s timeout -> $0.375 per 1,000
-```
-
-The capture config (`domcontentloaded`, 8s ceiling, 1.2s settle,
-`deviceScaleFactor: 1`) targets the ~2.5s end of that range. Using
-`networkidle2` with a 15-30s timeout, as an earlier version of this project did,
-costs 3-6x more because third-party pages with ad refresh loops and analytics
-beacons frequently never reach network idle and pay the full timeout.
-
-### Workers subrequests
-
-These are **two separate counters**, which is easy to get wrong:
-
-| | Workers Free | Workers Paid |
-|---|---|---|
-| External subrequests (`fetch()` to the internet) | **50** per invocation | 10,000 (configurable to 10M) |
-| Internal subrequests (R2, D1, KV, Durable Objects) | **1,000** per invocation | matches configured limit |
-
-HN item lookups are external, so they are the scarce resource on the Free plan.
-The Worker caches item metadata in D1 and only fetches items it has never seen,
-which keeps a normal tick at 1-2 external subrequests instead of 100.
-
-### D1
-
-| | Workers Free | Workers Paid |
-|---|---|---|
-| Rows read | 5 million/day | 25 billion/month included |
-| Rows written | 100,000/day | 50 million/month included |
-| Storage | 5 GB total | 5 GB included, then $0.75/GB-mo |
-| Queries per Worker invocation | 50 | 1,000 |
-| Bound parameters per query | 100 | 100 |
-
-`store.ts` batches every lookup into chunked `IN` clauses, so a tick uses about
-6 queries regardless of how many stories are on the front page. All lookups hit
-an index, so rows-read stays proportional to results rather than table size.
-
-### R2
-
-10 GB storage, 1M Class A (writes), 10M Class B (reads) per month free, and
-**zero egress charges**. At roughly 60 KB per WebP screenshot, 10 GB holds about
-170,000 unique pages.
-
-### Realistic monthly cost
-
-At HN's front-page churn (roughly 100-300 new URLs/day, deduped) this project
-captures on the order of 3,000-9,000 screenshots/month.
-
-| Plan | Monthly cost | Notes |
-|---|---|---|
-| Workers Free | **$0** | 10 min/day of browser time is ~150-200 shots/day. Tight but workable with the budget guard; expect to defer some captures on high-churn days. |
-| Workers Paid | **$5** | 10 browser-hours/month included covers ~14,000 shots at 2.5s each. R2, D1 and Workers all stay inside their free allowances. |
-
-Marginal cost past the included allowance is about **$0.10 per 1,000**.
 
 ## Setup
 
-### Prerequisites
-
-- Node.js 18+
-- Cloudflare account
-- `npm install -g wrangler` and `wrangler login`
-
-### 1. Backend
+### 1. Worker
 
 ```bash
 cd backend
 npm install
 
-# R2 bucket
 npx wrangler r2 bucket create betterhacker-screenshots
-# Then enable the public development URL:
-#   Dashboard > R2 > betterhacker-screenshots > Settings > Public Development URL
+# Dashboard > R2 > betterhacker-screenshots > Settings > enable Public Development URL
 
-# D1 database
 npx wrangler d1 create betterhacker
-# Copy the printed database_id into wrangler.jsonc (replace REPLACE_WITH_DATABASE_ID)
-
-# Apply the schema
+# paste the printed database_id into wrangler.jsonc (replaces REPLACE_WITH_DATABASE_ID)
 npx wrangler d1 execute betterhacker --remote --file=./schema.sql
+
+# shared secret for the local agent
+npx wrangler secret put AGENT_TOKEN
 
 npm run deploy
 ```
 
-Set `PLAN` in `wrangler.jsonc` to `"paid"` if you are on Workers Paid. It
-controls pacing (Quick Actions allow 1 request per 10s on Free versus 10 per
-second on Paid), per-run batch size, and the default daily browser-time ceiling.
-
-Endpoints:
+### 2. Local agent
 
 ```bash
-curl -X POST https://<worker>.workers.dev/trigger   # run one tick, returns a JSON report
-curl https://<worker>.workers.dev/status            # today's browser-time budget
-curl https://<worker>.workers.dev/health
+cd agent
+npm install
+cp .env.example .env
+# set WORKER_URL and the same AGENT_TOKEN
+
+node --env-file=.env --experimental-strip-types src/index.ts --once   # test
+node --env-file=.env --experimental-strip-types src/index.ts          # run
 ```
 
-### 2. Frontend
+To keep it running in the background, see `agent/README.md` for the launchd
+setup.
+
+### 3. Frontend
 
 ```bash
 cd frontend
 npm install
-# Set R2_BUCKET_URL in src/config.ts to your bucket's public URL
-```
-
-Screenshots are stored at `shots/{urlKey}.webp`, where `urlKey` is a hash of the
-normalized story URL. The frontend never derives that path: each story in
-`stories.json` carries a `shot` field with the full R2 key, or `null` when no
-screenshot has been captured yet. Stories loaded directly from the HN API
-(infinite scroll past the first 100, or the fallback when R2 is unreachable)
-have no `shot` and simply render without a hover preview.
-
-### 3. Deploy the frontend
-
-```bash
-cd frontend
+# set R2_BUCKET_URL in src/config.ts to your bucket's public URL
 npm run build
 npx wrangler pages deploy out --project-name=betterhacker
 ```
 
-Or connect the repo in Dashboard > Pages with build command `npm run build`,
-output directory `out`, root directory `frontend`.
-
-## How it works
-
-Each cron tick:
-
-1. Fetch `topstories.json` (one external subrequest, edge-cached 30s).
-2. Ask D1 which of those story ids are already known. Fetch item metadata only
-   for the unknown ones, in waves of 6 (the Workers simultaneous-connection
-   limit), capped by the plan's external subrequest budget.
-3. Normalize each story URL and hash it. Reposts collapse onto an existing key
-   here and are never re-rendered.
-4. Query D1 for the state of every key on the page. Build the work list from
-   keys that have no row, or whose retry backoff has elapsed. `ok` and `dead`
-   rows are skipped.
-5. Check the daily browser-time budget and truncate the batch to fit.
-6. Capture, upload to R2, record the outcome in D1. Failures get exponential
-   backoff (5m, 20m, 80m … capped at 24h) and a tombstone after `MAX_ATTEMPTS`.
-7. Republish `stories.json`, but only if something changed.
-
-## Configuration
-
-Set in `wrangler.jsonc` under `vars`:
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `PLAN` | `"free"` | `free` or `paid`. Drives pacing, batch size, budget defaults. |
-| `DAILY_BROWSER_MS` | `540000` | Hard daily ceiling on browser time (ms). Free allowance is 600,000; the default leaves 10% headroom. |
-| `MAX_ATTEMPTS` | `3` | Tombstone a URL after this many failures. |
-
-## Development
+## Operating it
 
 ```bash
-cd backend && npm run dev      # http://localhost:8787
-cd frontend && npm run dev     # http://localhost:3000
+curl https://<worker>.workers.dev/status
 ```
 
-Useful queries against D1:
+```json
+{
+  "day": "2026-07-29",
+  "plan": "free",
+  "queue": { "pending": 3, "claimed": 4, "ok": 812, "retry": 2, "dead": 17 },
+  "backstop": { "browserMsUsed": 41200, "browserMsLimit": 540000, "shots": 14 },
+  "agentShots": 798
+}
+```
+
+A healthy hybrid shows `agentShots` far above `backstop.shots`. If the backstop
+is doing most of the work, your agent is not running.
 
 ```bash
-# What has been tombstoned and why?
+# what got tombstoned, and why
 npx wrangler d1 execute betterhacker --remote \
   --command "SELECT url, attempts, last_error FROM shots WHERE status='dead' LIMIT 20"
 
-# Browser time spent per day
+# free vs metered captures per day
 npx wrangler d1 execute betterhacker --remote \
-  --command "SELECT day, browser_ms/1000 AS seconds, shots FROM budget ORDER BY day DESC LIMIT 7"
+  --command "SELECT day, agent_shots, shots, browser_ms/1000 AS backstop_sec FROM budget ORDER BY day DESC LIMIT 7"
 ```
+
+### Tuning the split
+
+`BACKSTOP_DELAY_SEC` in `wrangler.jsonc` is the dial. Raise it to lean harder on
+the free local renderer and spend less Cloudflare browser time; lower it to keep
+the site fresher while your machine is asleep. At the default 180s, an agent that
+is online essentially always wins the race.
 
 ## Troubleshooting
 
-**Images not loading.** Verify the R2 public URL is enabled and matches
-`frontend/src/config.ts`. Check that `stories.json` exists in the bucket and
-that its entries have a non-null `shot` field. A `null` `shot` means the Worker
-has not captured that URL yet, which is expected for new stories and permanent
-for tombstoned ones.
+**Nothing is being captured.** Check `/status`. If `backstop.browserMsUsed` is at
+`browserMsLimit`, the daily guard has stopped metered work for the day, and your
+agent is not running to pick up the slack.
 
-**Nothing is being captured.** Check `GET /status`. If `browserMsUsed` is at the
-limit, the budget guard has stopped work for the day. On Workers Free the
-allowance is 10 minutes of browser time per day.
+**Everything is going through the backstop.** The agent cannot reach the Worker
+or the token is wrong. Run it with `--once` and read the error.
 
-**`429 Too many requests`.** Quick Actions are limited to 1 request per 10
-seconds on Workers Free. Confirm `PLAN` is not set to `"paid"` on a free account.
+**`429 Too many requests`.** Quick Actions allow 1 request per 10s on Workers
+Free. Confirm `PLAN` is not set to `"paid"` on a free account.
 
-**Worker not running.** `npx wrangler deployments list`, `npx wrangler tail`.
+**Images not loading.** Verify the R2 public URL matches `frontend/src/config.ts`
+and that `stories.json` entries have a non-null `shot`. A `null` `shot` means not
+captured yet, which is expected for new stories and permanent for tombstoned URLs.
 
 ## Alternatives considered
 
-- **Self-hosting** (`gowitness`, Puppeteer on a VPS) becomes cheaper than
-  Browser Run above roughly 50,000 screenshots/month. Below that, Cloudflare is
-  both cheaper and zero-ops. This project is well under that crossover.
+- **Self-hosting on a VPS** (`gowitness`, Puppeteer on Hetzner) beats Browser Run
+  above roughly 50,000 screenshots/month. This project is far below that, and the
+  local agent already covers the volume for free.
 - **AWS Lambda + `@sparticuz/chromium`** has a larger perpetual free tier
-  (400,000 GB-s/month) but a worse marginal rate (~$0.13/1,000 at 2GB/4s) and
-  significantly more operational surface.
-- **GitHub Actions** is not a viable host. The GitHub Terms for Additional
+  (400,000 GB-s/month) but a worse marginal rate (~$0.13/1,000 at 2GB/4s) and much
+  more operational surface.
+- **GitHub Actions is not a viable host.** The GitHub Terms for Additional
   Products and Features prohibit using Actions "as part of a serverless
   application" and for "any activity unrelated to the production, testing,
   deployment, or publication of the software project associated with the
@@ -328,13 +263,3 @@ seconds on Workers Free. Confirm `PLAN` is not set to `"paid"` on a free account
 ## License
 
 MIT
-
-## Credits
-
-- [Next.js](https://nextjs.org/)
-- [Cloudflare Workers](https://workers.cloudflare.com/),
-  [R2](https://www.cloudflare.com/products/r2/),
-  [D1](https://developers.cloudflare.com/d1/),
-  [Pages](https://pages.cloudflare.com/),
-  [Browser Run](https://developers.cloudflare.com/browser-rendering/)
-- [Hacker News API](https://github.com/HackerNews/API)

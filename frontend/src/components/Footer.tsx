@@ -15,8 +15,8 @@ export default function Footer() {
           ))}
         </div>
         <div className={styles.searchBar}>
-          <span className={styles.label}>Search:</span>
-          <input type="text" className={styles.input} />
+          <label className={styles.label} htmlFor="footer-search">Search:</label>
+          <input id="footer-search" name="q" type="text" className={styles.input} />
         </div>
       </div>
     </footer>

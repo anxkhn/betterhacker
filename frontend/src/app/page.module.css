@@ -15,25 +15,9 @@
   justify-content: center;
 }
 
-.loadMoreBtn {
-  padding: 0.75rem 1.5rem;
-  border: 2px solid #333;
-  font-family: var(--font-mono);
-  font-size: 0.875rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  color: white;
-  transition: all 0.2s;
-}
-
-.loadMoreBtn:hover {
-  background: var(--accent-dim);
-  border-color: var(--accent);
-}
-
 .loadingSpinner {
   padding: 2rem;
-  color: #888;
+  color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: 0.9rem;
 }
@@ -41,8 +25,37 @@
 .loading {
   padding: 4rem 2rem;
   text-align: center;
-  color: #888;
+  color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: 1.1rem;
   font-weight: 600;
+}
+
+.message {
+  composes: loading;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.5rem;
+}
+
+.messageText {
+  max-width: 40ch;
+}
+
+.retryBtn {
+  padding: 0.75rem 1.5rem;
+  border: 1px solid #333;
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--text-primary);
+  transition: background 0.2s, border-color 0.2s, color 0.2s;
+}
+
+.retryBtn:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #000;
 }

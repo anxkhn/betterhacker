@@ -11,9 +11,9 @@ export default function Header() {
             <span style={{ fontWeight: 'bold', color: 'black', fontSize: '1.25rem' }}>Y</span>
           </div>
           <div className={styles.logoText}>
-            <span className={styles.title}>
+            <h1 className={styles.title}>
               Hacker_News
-            </span>
+            </h1>
             <span className={styles.subtitle}>
               v.2025.1.0 // EST
             </span>
@@ -34,9 +34,11 @@ export default function Header() {
 
         <div className={styles.actions}>
             <div className={styles.search}>
-                <Search size={14} color="#888" />
+                <Search size={14} color="#888" aria-hidden="true" />
                 <input 
                     type="text" 
+                    name="q"
+                    aria-label="Search stories"
                     placeholder="Search..." 
                     className={styles.searchInput}
                 />

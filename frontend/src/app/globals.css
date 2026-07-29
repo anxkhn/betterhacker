@@ -1,16 +1,14 @@
-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Inter:wght@400;600;800&family=Google+Sans+Flex:opsz,wght@6..144,1..1000&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Google+Sans+Flex:opsz,wght@6..144,1..1000&display=swap');
 
 :root {
   --bg-primary: #050505;
   --bg-secondary: #0a0a0a;
   --text-primary: #ededed;
   --text-secondary: #888888;
+  --text-muted: #7a7a7a;
   --accent: #ff6600; 
   --accent-dim: #cc5200;
   --border: 1px solid #333;
-  --border-thick: 2px solid #ededed;
-  --shadow-hard: 4px 4px 0px 0px #333;
-  --shadow-hover: 6px 6px 0px 0px #ff6600;
   --font-mono: 'JetBrains Mono', monospace;
   --font-sans: 'Google Sans Flex', sans-serif;
 }
@@ -29,7 +27,15 @@ body {
   color: var(--text-primary);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
-  font-variation-settings: 'wdth' 85, 'wght' 400; 
+  /* Only the width axis is pinned here. Pinning 'wght' too would override the
+     font-weight property and flatten every bold rule in the app back to 400. */
+  font-variation-settings: 'wdth' 85;
+}
+
+body {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
 }
 
 a {

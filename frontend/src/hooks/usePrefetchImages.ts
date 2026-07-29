@@ -3,12 +3,17 @@
 import { useEffect, useRef } from 'react';
 import { R2_BUCKET_URL } from '@/config';
 
+const CONCURRENCY = 4;
+
 /**
- * Prefetches screenshots sequentially to warm the browser cache.
+ * Prefetches screenshots to warm the browser cache for the hover previews.
  *
  * Takes R2 object keys (from each story's `shot` field), not story ids.
  * Screenshots are content-addressed by a hash of the normalized URL, so the
  * path cannot be derived from the story id.
+ *
+ * No-ops on devices without a real hover capability, which can never surface
+ * the preview these images exist for.
  */
 export function usePrefetchImages(
     shotKeys: string[],
@@ -18,33 +23,43 @@ export function usePrefetchImages(
 
     useEffect(() => {
         if (shotKeys.length === 0) return;
+        if (typeof window === 'undefined') return;
+        if (!window.matchMedia('(hover: hover)').matches) return;
 
         const keysToFetch = shotKeys.slice(0, count);
         let cancelled = false;
 
-        async function prefetchSequentially() {
-            for (const key of keysToFetch) {
-                if (cancelled) break;
+        function loadOne(key: string): Promise<void> {
+            return new Promise<void>((resolve, reject) => {
+                const img = new Image();
+                img.onload = () => resolve();
+                img.onerror = () => reject();
+                img.src = `${R2_BUCKET_URL}/${key}`;
+            });
+        }
+
+        // Small fixed pool: enough parallelism to fill the pipe, not so much
+        // that it competes with the page's own requests.
+        async function worker(queue: string[]) {
+            for (;;) {
+                if (cancelled) return;
+                const key = queue.shift();
+                if (key === undefined) return;
                 if (prefetchedRef.current.has(key)) continue;
 
                 try {
-                    await new Promise<void>((resolve, reject) => {
-                        const img = new Image();
-                        img.onload = () => resolve();
-                        img.onerror = () => reject();
-                        img.src = `${R2_BUCKET_URL}/${key}`;
-                    });
+                    await loadOne(key);
                     prefetchedRef.current.add(key);
                 } catch {
                     // Image failed to load, continue to next
                 }
-
-                // Small delay between fetches to avoid overwhelming
-                await new Promise(r => setTimeout(r, 50));
             }
         }
 
-        prefetchSequentially();
+        const queue = [...keysToFetch];
+        Promise.all(
+            Array.from({ length: Math.min(CONCURRENCY, queue.length) }, () => worker(queue))
+        );
 
         return () => {
             cancelled = true;

@@ -5,22 +5,29 @@
 	"compatibility_date": "2025-04-01",
 	"compatibility_flags": ["nodejs_compat"],
 	"triggers": {
-		// Every minute. Most ticks find nothing new and cost ~2 D1 queries plus
-		// one edge-cached fetch, so this is cheap; it is what makes capture
-		// near-realtime (a new front-page story is shot within ~60-90s).
+		// Every minute. Ticks with nothing new cost a handful of D1 queries and
+		// one edge-cached fetch, so this is affordable on the free plan, and it
+		// is what makes capture near-realtime: a new front-page story is queued
+		// within ~60s and rendered by the local agent seconds later.
 		"crons": ["* * * * *"]
 	},
 	"vars": {
-		// "free" or "paid". Drives pacing (Quick Actions are limited to
-		// 1 request per 10s on Free, 10 per second on Paid), per-run batch size,
-		// and the default daily browser-time ceiling.
+		// "free" or "paid". Drives pacing (Quick Actions allow 1 request per 10s
+		// on Free, 10 per second on Paid), backstop batch size, and the default
+		// daily browser-time ceiling.
 		"PLAN": "free",
-		// Hard daily stop, in milliseconds of browser time.
-		// Free plan allowance is 10 min/day = 600000ms; 540000 leaves 10% headroom.
-		// On Paid the included allowance is 10 browser-hours/month.
+		// Hard daily stop for the metered backstop, in milliseconds of browser
+		// time. The Workers Free allowance is 10 min/day = 600000ms; 540000
+		// leaves 10% headroom. Local agent renders are free and never counted
+		// against this.
 		"DAILY_BROWSER_MS": "540000",
 		// Tombstone a URL after this many failed attempts.
-		"MAX_ATTEMPTS": "3"
+		"MAX_ATTEMPTS": "3",
+		// How long a job waits for a local agent before the metered Browser Run
+		// backstop picks it up. Raise it to lean harder on the free local
+		// renderer and spend less Cloudflare browser time; lower it to keep the
+		// site fresher while your machine is asleep.
+		"BACKSTOP_DELAY_SEC": "180"
 	},
 	"browser": {
 		"binding": "BROWSER"

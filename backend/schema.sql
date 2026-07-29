@@ -1,23 +1,39 @@
 -- BetterHacker screenshot state.
 -- Apply with:
 --   npx wrangler d1 execute betterhacker --remote --file=./schema.sql
+--
+-- This schema is a small work queue. Two very different renderers draw from it:
+--
+--   1. The local agent (agent/), running Playwright on a real machine. Free,
+--      fast, unlimited, but only available while that machine is awake.
+--   2. The Worker itself, via Browser Run. Always available, but metered
+--      (10 minutes/day on the Workers Free plan), so it is a backstop only.
+--
+-- The agent claims jobs under a lease. Anything still unclaimed after
+-- BACKSTOP_DELAY_SEC is assumed to have no agent online and is rendered by the
+-- Worker instead. Leases that expire without a result return to the pool.
 
 -- One row per unique *URL* (not per story). Two HN stories pointing at the
 -- same article share a row, so the page is only ever rendered once.
 CREATE TABLE IF NOT EXISTS shots (
   url_key       TEXT PRIMARY KEY,          -- sha256(normalized url), 20 hex chars
   url           TEXT NOT NULL,             -- normalized url
-  status        TEXT NOT NULL,             -- 'ok' | 'retry' | 'dead'
+  status        TEXT NOT NULL,             -- 'pending' | 'claimed' | 'ok' | 'retry' | 'dead'
   attempts      INTEGER NOT NULL DEFAULT 0,
   last_error    TEXT,
+  enqueued_at   INTEGER NOT NULL DEFAULT 0,-- unix seconds, first time we wanted it
   next_retry_at INTEGER NOT NULL DEFAULT 0,-- unix seconds; 0 = eligible now
+  lease_until   INTEGER NOT NULL DEFAULT 0,-- unix seconds; >now means claimed
+  claimed_by    TEXT,                      -- agent id holding the lease
   captured_at   INTEGER,
-  bytes         INTEGER
+  bytes         INTEGER,
+  source        TEXT                       -- 'agent' | 'backstop'
 );
 
--- Drives the "what still needs work" query. Without this index the delta
--- lookup degenerates into a full table scan and burns D1 rows-read quota.
-CREATE INDEX IF NOT EXISTS idx_shots_pending ON shots (status, next_retry_at);
+-- Drives the claim query and the backstop sweep. Without this index both
+-- degenerate into full table scans and burn D1 rows-read quota on every poll.
+CREATE INDEX IF NOT EXISTS idx_shots_queue ON shots (status, next_retry_at, enqueued_at);
+CREATE INDEX IF NOT EXISTS idx_shots_lease ON shots (status, lease_until);
 
 -- Cache of HN item metadata so we do not re-fetch item/{id}.json every run.
 -- This is what keeps us under the 50 external-subrequest cap on Workers Free.
@@ -30,9 +46,11 @@ CREATE TABLE IF NOT EXISTS stories (
 
 CREATE INDEX IF NOT EXISTS idx_stories_seen ON stories (seen_at);
 
--- Hard spend guard. One row per UTC day.
+-- Hard spend guard for the metered backstop path only. Agent renders are free
+-- and are counted but never limited. One row per UTC day.
 CREATE TABLE IF NOT EXISTS budget (
   day        TEXT PRIMARY KEY,             -- YYYY-MM-DD (UTC)
-  browser_ms INTEGER NOT NULL DEFAULT 0,
-  shots      INTEGER NOT NULL DEFAULT 0
+  browser_ms INTEGER NOT NULL DEFAULT 0,   -- billed Browser Run time
+  shots      INTEGER NOT NULL DEFAULT 0,   -- backstop captures
+  agent_shots INTEGER NOT NULL DEFAULT 0   -- free local captures
 );

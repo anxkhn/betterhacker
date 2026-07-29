@@ -53,6 +53,7 @@
   color: white;
   letter-spacing: -1px;
   transition: color 0.2s;
+  margin: 0;
 }
 
 .logoLink:hover .title {
@@ -62,7 +63,7 @@
 .subtitle {
   font-family: var(--font-mono);
   font-size: 0.65rem;
-  color: #888;
+  color: var(--text-secondary);
   text-transform: uppercase;
   letter-spacing: 2px;
 }

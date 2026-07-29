@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useIntersectionObserver } from "../hooks/useIntersectionObserver";
 import NewsItem from "./NewsItem";
 import { HNItem } from "../hn-api";
@@ -15,7 +15,7 @@ interface StoryListProps {
 }
 
 const BATCH_SIZE = 30;
-const LOAD_MORE_THRESHOLD = 75; // Load more when past this many items
+const PREFETCH_MARGIN = 10; // Ask for more once this close to the end
 
 export default function StoryList({
   r2Stories,
@@ -24,7 +24,20 @@ export default function StoryList({
   loadingMore,
   hasMore
 }: StoryListProps) {
-  const allItems = [...r2Stories, ...apiStories];
+  // stories.json is a snapshot and the live ranking shifts under it, so the two
+  // sources can describe the same story. Merge on id.
+  const allItems = useMemo(() => {
+    const seen = new Set<number>();
+    const merged: HNItem[] = [];
+    for (const item of [...r2Stories, ...apiStories]) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      merged.push(item);
+    }
+    return merged;
+  }, [r2Stories, apiStories]);
+  const itemCount = allItems.length;
+
   const [visibleCount, setVisibleCount] = useState(BATCH_SIZE);
 
   const loadTriggerRef = useRef<HTMLDivElement>(null);
@@ -32,39 +45,40 @@ export default function StoryList({
     rootMargin: "600px",
   });
 
-  // Show more items when scroll trigger is visible
+  // Reveal another batch whenever the sentinel enters view, or whenever new
+  // items arrive while it is already in view. Neither dependency is written by
+  // this effect, so it cannot re-trigger itself.
+  //
+  // useIntersectionObserver exposes the observer as a plain boolean, so an
+  // effect is the only place this transition can be observed. The bail-out
+  // above plus Math.min keep it to a single settling render.
   useEffect(() => {
-    if (inView && visibleCount < allItems.length) {
-      setVisibleCount(prev => Math.min(prev + BATCH_SIZE, allItems.length));
-    }
-  }, [inView, visibleCount, allItems.length]);
+    if (!inView) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- bridging an external observer subscription
+    setVisibleCount(prev => Math.min(prev + BATCH_SIZE, itemCount));
+  }, [inView, itemCount]);
 
-  // Load from API when approaching end of R2 stories
+  // Fetch more from the API as the revealed window approaches the end of what
+  // we hold.
   useEffect(() => {
-    if (inView && visibleCount >= r2Stories.length - 10 && hasMore && !loadingMore) {
-      onLoadMore();
-    }
-  }, [inView, visibleCount, r2Stories.length, hasMore, loadingMore, onLoadMore]);
-
-  // Update visible count when new items arrive
-  useEffect(() => {
-    if (allItems.length > visibleCount && inView) {
-      setVisibleCount(prev => Math.min(prev + BATCH_SIZE, allItems.length));
-    }
-  }, [allItems.length, visibleCount, inView]);
+    if (!inView || !hasMore || loadingMore) return;
+    if (visibleCount < itemCount - PREFETCH_MARGIN) return;
+    onLoadMore();
+  }, [inView, visibleCount, itemCount, hasMore, loadingMore, onLoadMore]);
 
   const visibleItems = allItems.slice(0, visibleCount);
+  const moreToCome = loadingMore || hasMore || visibleCount < itemCount;
 
   return (
     <>
       <div className={styles.list}>
         {visibleItems.map((item, index) => (
           <NewsItem
-            key={`${item.id}-${index}`}
+            key={item.id}
             id={item.id.toString()}
             rank={index + 1}
             title={item.title}
-            url={item.url || `#`}
+            url={item.url || `https://news.ycombinator.com/item?id=${item.id}`}
             domain={item.domain || 'news.ycombinator.com'}
             points={item.points || 0}
             user={item.user || 'unknown'}
@@ -77,12 +91,9 @@ export default function StoryList({
       </div>
 
       <div ref={loadTriggerRef} className={styles.loadMore}>
-        {loadingMore && (
-          <div className={styles.loadingSpinner}>Loading more stories...</div>
-        )}
-        {!loadingMore && hasMore && visibleCount >= allItems.length && (
-          <div className={styles.loadingSpinner}>Loading...</div>
-        )}
+        <div className={styles.loadingSpinner} role="status" aria-live="polite">
+          {moreToCome ? 'Loading more stories...' : "You've reached the end."}
+        </div>
       </div>
     </>
   );

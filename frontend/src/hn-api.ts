@@ -22,14 +22,11 @@ export interface HNItem {
 const API_BASE = 'https://hacker-news.firebaseio.com/v0';
 
 export async function getTopStoryIds(): Promise<number[]> {
-  try {
-    const res = await fetch(`${API_BASE}/topstories.json`);
-    const ids = await res.json();
-    return ids;
-  } catch (error) {
-    console.error('Error fetching top story IDs:', error);
-    return [];
-  }
+  const res = await fetch(`${API_BASE}/topstories.json`);
+  if (!res.ok) throw new Error(`topstories.json responded ${res.status}`);
+  const ids = await res.json();
+  if (!Array.isArray(ids)) throw new Error('topstories.json was not an array');
+  return ids;
 }
 
 function chunkArray<T>(array: T[], size: number): T[][] {
@@ -40,27 +37,28 @@ function chunkArray<T>(array: T[], size: number): T[][] {
   return result;
 }
 
-export async function getTopStories(limit = 100): Promise<HNItem[]> {
-  try {
-    const ids = await getTopStoryIds();
-    const topIds = ids.slice(0, limit);
-    
-    const chunks = chunkArray(topIds, 50);
-    let allItems: HNItem[] = [];
+/**
+ * Hydrates a known list of story ids. Kept separate from getTopStories so that
+ * callers which already hold the topstories ranking do not have to re-request
+ * it.
+ */
+export async function getStoriesFromIds(ids: number[]): Promise<HNItem[]> {
+  const chunks = chunkArray(ids, 50);
+  let allItems: HNItem[] = [];
 
-    for (const chunk of chunks) {
-      const promises = chunk.map(id => getItem(id));
-      const results = await Promise.all(promises);
-      const validItems = results.filter((item): item is HNItem => item !== null);
-      allItems = [...allItems, ...validItems];
-      await new Promise(r => setTimeout(r, 50)); 
-    }
-
-    return allItems;
-  } catch (error) {
-    console.error('Error fetching top stories:', error);
-    return [];
+  for (const chunk of chunks) {
+    const promises = chunk.map(id => getItem(id));
+    const results = await Promise.all(promises);
+    const validItems = results.filter((item): item is HNItem => item !== null);
+    allItems = [...allItems, ...validItems];
   }
+
+  return allItems;
+}
+
+export async function getTopStories(limit = 100): Promise<HNItem[]> {
+  const ids = await getTopStoryIds();
+  return getStoriesFromIds(ids.slice(0, limit));
 }
 
 export async function getItem(id: number): Promise<HNItem | null> {
@@ -68,7 +66,7 @@ export async function getItem(id: number): Promise<HNItem | null> {
     const res = await fetch(`${API_BASE}/item/${id}.json`);
     const item = await res.json();
 
-    if (!item) return null;
+    if (!item || item.type !== 'story' || item.deleted || item.dead) return null;
 
     return {
       id: item.id,
