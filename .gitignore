@@ -1,0 +1,8 @@
+# agent/editor local state
+.opencode/
+
+# build artifacts
+*.tsbuildinfo
+
+# os
+.DS_Store

@@ -4,34 +4,37 @@ import { useEffect, useRef } from 'react';
 import { R2_BUCKET_URL } from '@/config';
 
 /**
- * Prefetches images sequentially to warm browser cache.
- * Loads first `count` images from R2 one at a time.
+ * Prefetches screenshots sequentially to warm the browser cache.
+ *
+ * Takes R2 object keys (from each story's `shot` field), not story ids.
+ * Screenshots are content-addressed by a hash of the normalized URL, so the
+ * path cannot be derived from the story id.
  */
 export function usePrefetchImages(
-    storyIds: number[],
+    shotKeys: string[],
     count: number = 50
 ): void {
-    const prefetchedRef = useRef<Set<number>>(new Set());
+    const prefetchedRef = useRef<Set<string>>(new Set());
 
     useEffect(() => {
-        if (storyIds.length === 0) return;
+        if (shotKeys.length === 0) return;
 
-        const idsToFetch = storyIds.slice(0, count);
+        const keysToFetch = shotKeys.slice(0, count);
         let cancelled = false;
 
         async function prefetchSequentially() {
-            for (const id of idsToFetch) {
+            for (const key of keysToFetch) {
                 if (cancelled) break;
-                if (prefetchedRef.current.has(id)) continue;
+                if (prefetchedRef.current.has(key)) continue;
 
                 try {
                     await new Promise<void>((resolve, reject) => {
                         const img = new Image();
                         img.onload = () => resolve();
                         img.onerror = () => reject();
-                        img.src = `${R2_BUCKET_URL}/${id}.webp`;
+                        img.src = `${R2_BUCKET_URL}/${key}`;
                     });
-                    prefetchedRef.current.add(id);
+                    prefetchedRef.current.add(key);
                 } catch {
                     // Image failed to load, continue to next
                 }
@@ -46,13 +49,13 @@ export function usePrefetchImages(
         return () => {
             cancelled = true;
         };
-    }, [storyIds, count]);
+    }, [shotKeys, count]);
 }
 
 /**
- * Preload a single image (for IntersectionObserver triggers)
+ * Preload a single screenshot (for IntersectionObserver triggers).
  */
-export function preloadImage(storyId: number): void {
+export function preloadImage(shotKey: string): void {
     const img = new Image();
-    img.src = `${R2_BUCKET_URL}/${storyId}.webp`;
+    img.src = `${R2_BUCKET_URL}/${shotKey}`;
 }

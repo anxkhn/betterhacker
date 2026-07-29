@@ -9,6 +9,14 @@ export interface HNItem {
   type: string;
   url?: string;
   domain?: string;
+  /**
+   * R2 object key for this story's screenshot, e.g. "shots/061128ccde4c.webp".
+   * Populated by the Worker in stories.json. Screenshots are keyed by a hash of
+   * the normalized URL rather than by story id, so that reposts of the same
+   * article share one image. Null or absent means no screenshot exists yet, and
+   * is always the case for stories fetched straight from the HN API.
+   */
+  shot?: string | null;
 }
 
 const API_BASE = 'https://hacker-news.firebaseio.com/v0';

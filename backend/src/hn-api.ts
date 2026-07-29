@@ -6,45 +6,113 @@ export interface HNStory {
   by: string;
   time: number;
   descendants: number;
+  type: string;
+  deleted?: boolean;
+  dead?: boolean;
+}
+
+/** Shape the frontend consumes from stories.json. */
+export interface FrontendStory {
+  id: number;
+  title: string;
+  url: string;
+  domain: string;
+  points: number;
+  user: string;
+  time: number;
+  time_ago: string;
+  comments_count: number;
+  /** R2 object key for this story's screenshot, or null if not captured yet. */
+  shot: string | null;
 }
 
 const HN_API_BASE = 'https://hacker-news.firebaseio.com/v0';
 
+/**
+ * Workers allows only 6 simultaneous outgoing connections per invocation, so
+ * fan out in waves of 6 rather than one giant Promise.all.
+ */
+const CONNECTION_LIMIT = 6;
+
 export async function getTopStoryIds(): Promise<number[]> {
-  const response = await fetch(`${HN_API_BASE}/topstories.json`);
-  if (!response.ok) {
-    throw new Error(`Failed to fetch top stories: ${response.statusText}`);
-  }
-  return response.json();
+  const res = await fetch(`${HN_API_BASE}/topstories.json`, {
+    cf: { cacheTtl: 30, cacheEverything: true },
+  });
+  if (!res.ok) throw new Error(`topstories: ${res.status} ${res.statusText}`);
+  return (await res.json()) as number[];
 }
 
-export async function getStory(id: number): Promise<HNStory | null> {
-  const response = await fetch(`${HN_API_BASE}/item/${id}.json`);
-  if (!response.ok) {
+async function getStory(id: number): Promise<HNStory | null> {
+  try {
+    const res = await fetch(`${HN_API_BASE}/item/${id}.json`, {
+      cf: { cacheTtl: 300, cacheEverything: true },
+    });
+    if (!res.ok) return null;
+    const story = (await res.json()) as HNStory | null;
+    if (!story || story.type !== 'story' || story.deleted || story.dead) return null;
+    return story;
+  } catch {
     return null;
   }
-  const story = await response.json();
-  
-  if (!story || story.type !== 'story' || story.deleted || story.dead) {
-    return null;
-  }
-
-  return story;
 }
 
-export async function getTop5Stories(): Promise<HNStory[]> {
-  const ids = await getTopStoryIds();
-  const top20Ids = ids.slice(0, 20);
-
-  const stories: HNStory[] = [];
-  
-  for (const id of top20Ids) {
-    const story = await getStory(id);
-    if (story && story.url) {
-      stories.push(story);
-    }
-    if (stories.length >= 5) break;
+/**
+ * Fetch item metadata for the given ids, in waves.
+ *
+ * Each call here is an *external* subrequest. Workers Free caps those at 50 per
+ * invocation (internal calls to R2/D1/KV have a separate 1,000 cap), which is
+ * why callers must pass a budget rather than fetching the whole front page.
+ * The old code worked around this by hardcoding a cap of 5 stories per run.
+ */
+export async function getStories(ids: number[]): Promise<HNStory[]> {
+  const out: HNStory[] = [];
+  for (let i = 0; i < ids.length; i += CONNECTION_LIMIT) {
+    const wave = await Promise.all(
+      ids.slice(i, i + CONNECTION_LIMIT).map((id) => getStory(id))
+    );
+    for (const story of wave) if (story) out.push(story);
   }
+  return out;
+}
 
-  return stories;
+function timeAgo(time: number): string {
+  const between = Date.now() / 1000 - Number(time);
+  if (between < 3600) {
+    const mins = Math.floor(between / 60);
+    return `${mins} minute${mins === 1 ? '' : 's'} ago`;
+  }
+  if (between < 86400) {
+    const hours = Math.floor(between / 3600);
+    return `${hours} hour${hours === 1 ? '' : 's'} ago`;
+  }
+  const days = Math.floor(between / 86400);
+  return `${days} day${days === 1 ? '' : 's'} ago`;
+}
+
+function getDomain(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return 'unknown';
+  }
+}
+
+export function toFrontendStory(story: HNStory): Omit<FrontendStory, 'shot'> {
+  const url = story.url || `https://news.ycombinator.com/item?id=${story.id}`;
+  return {
+    id: story.id,
+    title: story.title,
+    url,
+    domain: story.url ? getDomain(story.url) : 'news.ycombinator.com',
+    points: story.score ?? 0,
+    user: story.by,
+    time: story.time,
+    time_ago: timeAgo(story.time),
+    comments_count: story.descendants ?? 0,
+  };
+}
+
+/** time_ago is relative, so it has to be recomputed whenever we republish. */
+export function refreshTimeAgo(story: FrontendStory): FrontendStory {
+  return { ...story, time_ago: timeAgo(story.time) };
 }

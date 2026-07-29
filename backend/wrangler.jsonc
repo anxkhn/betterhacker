@@ -2,12 +2,25 @@
 	"$schema": "./node_modules/wrangler/config-schema.json",
 	"name": "betterhacker-screenshot-worker",
 	"main": "src/index.ts",
-	"compatibility_date": "2024-12-01",
+	"compatibility_date": "2025-04-01",
 	"compatibility_flags": ["nodejs_compat"],
 	"triggers": {
-		"crons": [
-			"*/5 * * * *"
-		]
+		// Every minute. Most ticks find nothing new and cost ~2 D1 queries plus
+		// one edge-cached fetch, so this is cheap; it is what makes capture
+		// near-realtime (a new front-page story is shot within ~60-90s).
+		"crons": ["* * * * *"]
+	},
+	"vars": {
+		// "free" or "paid". Drives pacing (Quick Actions are limited to
+		// 1 request per 10s on Free, 10 per second on Paid), per-run batch size,
+		// and the default daily browser-time ceiling.
+		"PLAN": "free",
+		// Hard daily stop, in milliseconds of browser time.
+		// Free plan allowance is 10 min/day = 600000ms; 540000 leaves 10% headroom.
+		// On Paid the included allowance is 10 browser-hours/month.
+		"DAILY_BROWSER_MS": "540000",
+		// Tombstone a URL after this many failed attempts.
+		"MAX_ATTEMPTS": "3"
 	},
 	"browser": {
 		"binding": "BROWSER"
@@ -17,5 +30,15 @@
 			"binding": "SCREENSHOTS",
 			"bucket_name": "betterhacker-screenshots"
 		}
-	]
+	],
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "betterhacker",
+			"database_id": "REPLACE_WITH_DATABASE_ID"
+		}
+	],
+	"observability": {
+		"enabled": true
+	}
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import styles from "./page.module.css";
 import { HNItem, getTopStoryIds, getItem } from "@/hn-api";
 import { R2_STORIES_JSON_URL } from "@/config";
@@ -14,9 +14,15 @@ export default function Home() {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  // Prefetch first 50 images
-  const storyIds = r2Stories.map(s => s.id);
-  usePrefetchImages(storyIds, 50);
+  // Prefetch the first 50 screenshots. Images are content-addressed by URL
+  // hash, so we prefetch the keys the Worker published rather than deriving
+  // paths from story ids. Memoized to keep the array reference stable,
+  // otherwise the prefetch effect restarts on every render.
+  const shotKeys = useMemo(
+    () => r2Stories.map(s => s.shot).filter((k): k is string => !!k),
+    [r2Stories]
+  );
+  usePrefetchImages(shotKeys, 50);
 
   // Initial load from R2 (with fallback to HN API)
   useEffect(() => {

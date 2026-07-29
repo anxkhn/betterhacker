@@ -21,11 +21,14 @@ interface NewsItemProps {
   user: string;
   time: string;
   comments: number;
+  /** R2 object key for the screenshot, or null if none has been captured. */
+  shot?: string | null;
   shouldPreloadImage?: boolean;
 }
 
 export default function NewsItem({
   id, rank, title, url, domain, points, user, time, comments,
+  shot = null,
   shouldPreloadImage = false
 }: NewsItemProps) {
   const [isHovered, setIsHovered] = useState(false);
@@ -33,7 +36,7 @@ export default function NewsItem({
   const [imageLoaded, setImageLoaded] = useState(false);
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
   const [mounted, setMounted] = useState(false);
-  const thumbnailPath = `${R2_BUCKET_URL}/${id}.webp`;
+  const thumbnailPath = shot ? `${R2_BUCKET_URL}/${shot}` : null;
   const itemRef = useRef<HTMLDivElement>(null);
   const hasPreloaded = useRef(false);
 
@@ -47,13 +50,13 @@ export default function NewsItem({
     setMounted(true);
   }, []);
 
-  // Preload image when visible (for items with R2 screenshots)
+  // Preload image when visible (only for stories that actually have one)
   useEffect(() => {
-    if (isVisible && shouldPreloadImage && !hasPreloaded.current) {
+    if (isVisible && shouldPreloadImage && shot && !hasPreloaded.current) {
       hasPreloaded.current = true;
-      preloadImage(parseInt(id));
+      preloadImage(shot);
     }
-  }, [isVisible, shouldPreloadImage, id]);
+  }, [isVisible, shouldPreloadImage, shot]);
 
   const [initialY, setInitialY] = useState(0);
   const mouseYDelta = useMotionValue(0);
@@ -121,7 +124,7 @@ export default function NewsItem({
 
       {mounted && createPortal(
         <AnimatePresence>
-          {isHovered && !imageError && (
+          {isHovered && thumbnailPath && !imageError && (
             <motion.div
               className={styles.potalPreview}
               style={{

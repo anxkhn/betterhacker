@@ -70,6 +70,7 @@ export default function StoryList({
             user={item.user || 'unknown'}
             time={item.time_ago}
             comments={item.comments_count}
+            shot={item.shot}
             shouldPreloadImage={index < 100} // Preload for R2 items
           />
         ))}
