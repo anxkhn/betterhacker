@@ -14,15 +14,18 @@ import {
   getBudget,
   getKnownStories,
   getShots,
+  lastAgentSeen,
   markFailed,
   markOk,
   nowSec,
   pruneStories,
+  pruneAgents,
   putStories,
   queueStats,
   recentStories,
   reclaimExpiredLeases,
   staleJobs,
+  touchAgent,
   utcDay,
 } from './store';
 
@@ -37,8 +40,12 @@ export interface Env {
   PLAN?: string;
   DAILY_BROWSER_MS?: string;
   MAX_ATTEMPTS?: string;
-  /** Seconds a job waits for a local agent before the metered backstop takes it. */
+  /** Seconds since an agent last polled before we consider it offline. */
+  AGENT_ALIVE_SEC?: string;
+  /** With no agent online, how long a job waits before the backstop takes it. */
   BACKSTOP_DELAY_SEC?: string;
+  /** With an agent online, how stale a job must get before we assume it is stuck. */
+  BACKSTOP_STUCK_SEC?: string;
 }
 
 interface Tuning {
@@ -48,19 +55,20 @@ interface Tuning {
   paceMs: number;
   dailyBrowserMs: number;
   maxAttempts: number;
+  agentAliveSec: number;
   backstopDelaySec: number;
+  backstopStuckSec: number;
 }
 
 function tuning(env: Env): Tuning {
   const paid = (env.PLAN ?? 'free').toLowerCase() === 'paid';
   return {
     storyDepth: paid ? 100 : 60,
-    // Workers Free allows 50 *external* subrequests per invocation (internal
-    // calls to R2/D1 have a separate 1,000 cap). HN item lookups are external,
-    // so they are the scarce resource here.
+    // Workers Free allows 50 external subrequests per invocation; HN item
+    // lookups are external.
     hnFetchBudget: paid ? 120 : 40,
-    // Deliberately small. The backstop exists to stop the front page going
-    // stale while the local agent is asleep, not to render everything.
+    // Deliberately small: the backstop only covers the window where the local
+    // agent is offline.
     backstopPerRun: paid ? 8 : 2,
     // Quick Actions: 1 request / 10s on Free, 10 / second on Paid.
     paceMs: paid ? 150 : 10_500,
@@ -69,13 +77,15 @@ function tuning(env: Env): Tuning {
       10
     ),
     maxAttempts: Number.parseInt(env.MAX_ATTEMPTS ?? '3', 10),
-    backstopDelaySec: Number.parseInt(env.BACKSTOP_DELAY_SEC ?? '180', 10),
+    agentAliveSec: Number.parseInt(env.AGENT_ALIVE_SEC ?? '90', 10),
+    backstopDelaySec: Number.parseInt(env.BACKSTOP_DELAY_SEC ?? '60', 10),
+    backstopStuckSec: Number.parseInt(env.BACKSTOP_STUCK_SEC ?? '900', 10),
   };
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Constant-time-ish comparison so the token is not learnable by timing. */
+/** Constant-time comparison so the token is not learnable by timing. */
 function tokenMatches(provided: string | null, expected: string | undefined): boolean {
   if (!expected || !provided) return false;
   if (provided.length !== expected.length) return false;
@@ -106,16 +116,11 @@ export interface RunReport {
   tombstoned: number;
   browserMsUsed: number;
   browserMsRemaining: number;
+  agentOnline: boolean;
+  agentAgeSec: number | null;
 }
 
-/**
- * One tick, once a minute.
- *
- * The common case (nothing new on the front page, agent online and keeping up)
- * costs a handful of D1 queries and one edge-cached fetch. That is what makes a
- * 1-minute cron affordable on the free plan, and a 1-minute cron is what makes
- * capture near-realtime.
- */
+/** One tick, once a minute. */
 export async function runOnce(env: Env): Promise<RunReport> {
   const cfg = tuning(env);
   const day = utcDay();
@@ -129,23 +134,20 @@ export async function runOnce(env: Env): Promise<RunReport> {
     tombstoned: 0,
     browserMsUsed: 0,
     browserMsRemaining: 0,
+    agentOnline: false,
+    agentAgeSec: null,
   };
 
-  // Agents that went to sleep mid-job release their work here.
   report.reclaimed = await reclaimExpiredLeases(env.DB);
 
-  // 1. Front page. One external subrequest, edge-cached for 30s.
   const ids = (await getTopStoryIds()).slice(0, cfg.storyDepth);
   report.scanned = ids.length;
 
-  // 2. Only unknown stories cost an HN item fetch.
   const known = await getKnownStories(env.DB, ids);
   const unknownIds = ids.filter((id) => !known.has(id)).slice(0, cfg.hnFetchBudget);
   const fresh = unknownIds.length > 0 ? await getStories(unknownIds) : [];
   report.newStories = fresh.length;
 
-  // 3. Resolve each new story to a URL key. Dedupe happens here: a repost of an
-  //    article we already hold collapses onto an existing key.
   const inserts: { storyId: number; urlKey: string | null; payload: unknown }[] = [];
   const pending = new Map<string, string>();
 
@@ -157,16 +159,22 @@ export async function runOnce(env: Env): Promise<RunReport> {
   }
   await putStories(env.DB, inserts);
 
-  // 4. Enqueue. ON CONFLICT DO NOTHING means 'ok' rows are never reset and
-  //    'dead' rows are never resurrected.
   if (pending.size > 0) {
     const items = [...pending.entries()].map(([urlKey, url]) => ({ urlKey, url }));
     await enqueue(env.DB, items);
     report.enqueued = items.length;
   }
 
-  // 5. Backstop. Anything unclaimed for BACKSTOP_DELAY_SEC means no agent is
-  //    online, so spend metered Browser Run time to keep the page fresh.
+  // Presence-based rather than a fixed timer: an agent that polled recently
+  // owns the queue and we spend nothing. The exception is a job that stayed
+  // stale while an agent was online, meaning the agent is up but not draining.
+  const presence = await lastAgentSeen(env.DB);
+  const agentOnline = presence.ageSec !== null && presence.ageSec <= cfg.agentAliveSec;
+  const waitSec = agentOnline ? cfg.backstopStuckSec : cfg.backstopDelaySec;
+
+  report.agentOnline = agentOnline;
+  report.agentAgeSec = presence.ageSec;
+
   const spent = await getBudget(env.DB, day);
   let remaining = cfg.dailyBrowserMs - spent.browserMs;
 
@@ -174,7 +182,7 @@ export async function runOnce(env: Env): Promise<RunReport> {
   let capturedThisRun = 0;
 
   if (remaining > DEFAULT_CAPTURE.timeoutMs) {
-    const stale = await staleJobs(env.DB, cfg.backstopDelaySec, cfg.backstopPerRun);
+    const stale = await staleJobs(env.DB, waitSec, cfg.backstopPerRun);
     for (let i = 0; i < stale.length; i++) {
       if (remaining <= DEFAULT_CAPTURE.timeoutMs) break;
       if (i > 0) await sleep(cfg.paceMs);
@@ -197,7 +205,7 @@ export async function runOnce(env: Env): Promise<RunReport> {
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         const status = await markFailed(env.DB, job.urlKey, message, cfg.maxAttempts);
-        // Charge a conservative estimate so failures cannot silently overrun.
+        // Charge an estimate so failures cannot silently overrun the budget.
         remaining -= DEFAULT_CAPTURE.timeoutMs;
         spentThisRun += DEFAULT_CAPTURE.timeoutMs;
         report.failed++;
@@ -213,7 +221,6 @@ export async function runOnce(env: Env): Promise<RunReport> {
   report.browserMsUsed = spentThisRun;
   report.browserMsRemaining = Math.max(0, remaining);
 
-  // 6. Republish only when something changed.
   if (report.newStories > 0 || report.backstopped > 0) {
     await publishStories(env, ids, cfg.storyDepth);
   }
@@ -223,7 +230,7 @@ export async function runOnce(env: Env): Promise<RunReport> {
 
 /**
  * Rebuild stories.json in front-page order, annotating each story with the R2
- * key of its screenshot so the frontend never has to know how keys are derived.
+ * key of its screenshot so the frontend never has to derive keys itself.
  */
 async function publishStories(
   env: Env,
@@ -258,9 +265,8 @@ async function publishStories(
 }
 
 /**
- * Publish + prune. Called after agent completions so a freshly captured
- * screenshot appears on the site within one poll cycle rather than waiting for
- * the next story to show up.
+ * Publish + prune. Called after agent completions so a fresh capture appears on
+ * the site within one poll cycle.
  */
 async function republish(env: Env): Promise<void> {
   const cfg = tuning(env);
@@ -278,7 +284,7 @@ const MAX_CLAIM = 12;
 export default {
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
     // Awaited rather than passed to ctx.waitUntil(): waitUntil lets the cron
-    // report success even when the job threw, which hides failures.
+    // report success even when the job threw.
     const report = await runOnce(env);
     console.log(`cron ${JSON.stringify(report)}`);
   },
@@ -302,11 +308,12 @@ export default {
         const agent = (body.agent ?? 'unknown').slice(0, 64);
         const max = Math.min(Math.max(1, body.max ?? 4), MAX_CLAIM);
         const jobs = await claimJobs(env.DB, agent, max, LEASE_SEC);
+        // Stamped even on an empty queue: an idle poll keeps the backstop down.
+        await touchAgent(env.DB, agent, jobs.length);
         return Response.json({ jobs, leaseSeconds: LEASE_SEC });
       }
 
-      // Body is the raw image. Streaming it straight into R2 keeps Worker CPU
-      // near zero, which matters on the Free plan's 10ms budget.
+      // Body is the raw image; going straight to R2 keeps Worker CPU near zero.
       if (path === '/jobs/complete' && request.method === 'POST') {
         const key = url.searchParams.get('key');
         if (!key) return new Response('missing key', { status: 400 });
@@ -322,7 +329,7 @@ export default {
         await markOk(env.DB, key, body.byteLength, 'agent');
         await addBudget(env.DB, utcDay(), 0, 0, 1);
 
-        // Refresh stories.json out of band so the agent is not blocked on it.
+        // Out of band so the agent is not blocked on it.
         ctx.waitUntil(republish(env).catch(() => undefined));
         return Response.json({ ok: true, bytes: body.byteLength });
       }
@@ -355,14 +362,22 @@ export default {
 
     if (path === '/status') {
       const day = utcDay();
-      const [spent, stats] = await Promise.all([
+      const [spent, stats, presence] = await Promise.all([
         getBudget(env.DB, day),
         queueStats(env.DB),
+        lastAgentSeen(env.DB),
       ]);
       const cfg = tuning(env);
+      const online = presence.ageSec !== null && presence.ageSec <= cfg.agentAliveSec;
       return Response.json({
         day,
         plan: env.PLAN ?? 'free',
+        agent: {
+          online,
+          id: presence.agentId,
+          lastSeenSecAgo: presence.ageSec,
+          renderer: online ? 'local agent' : 'cloudflare backstop',
+        },
         queue: stats,
         backstop: {
           browserMsUsed: spent.browserMs,
@@ -389,4 +404,4 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 /** Exported for maintenance use. */
-export { pruneStories, nowSec };
+export { pruneStories, pruneAgents, nowSec };

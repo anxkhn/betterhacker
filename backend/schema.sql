@@ -54,3 +54,15 @@ CREATE TABLE IF NOT EXISTS budget (
   shots      INTEGER NOT NULL DEFAULT 0,   -- backstop captures
   agent_shots INTEGER NOT NULL DEFAULT 0   -- free local captures
 );
+
+-- Liveness. Every /jobs/claim stamps the calling agent here, which is how the
+-- cron decides whether to spend metered browser time at all: if a local agent
+-- polled recently it is handling the queue, and the backstop stays out of the
+-- way entirely rather than racing it on a fixed timer.
+CREATE TABLE IF NOT EXISTS agents (
+  agent_id  TEXT PRIMARY KEY,
+  last_seen INTEGER NOT NULL,
+  claimed   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_agents_seen ON agents (last_seen);

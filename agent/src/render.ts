@@ -24,16 +24,12 @@ export const DEFAULT_RENDER: RenderConfig = {
   channel: 'chrome',
 };
 
-/** Resource types that never affect an above-the-fold screenshot. */
+/** Never affects an above-the-fold screenshot. */
 const BLOCKED_TYPES = new Set(['media', 'websocket', 'eventsource', 'manifest']);
 
 /**
- * Owns one long-lived browser process and hands out isolated contexts.
- *
- * A fresh context per job keeps cookies, storage and service workers from
- * leaking between unrelated sites, which matters when the input is arbitrary
- * URLs from the internet. Contexts are cheap; browser launches are not, so the
- * process is reused until it dies or goes idle.
+ * One long-lived browser handing out a fresh context per job, so cookies and
+ * storage never leak between unrelated sites. Contexts are cheap, launches are not.
  */
 export class Renderer {
   #browser: Browser | null = null;
@@ -49,12 +45,9 @@ export class Renderer {
   }
 
   /**
-   * Memoizes the in-flight *launch promise*, not just the resulting browser.
-   *
-   * render() is called concurrently. Checking `#browser === null` and then
-   * awaiting a launch is a race: every concurrent caller sees null and starts
-   * its own Chrome, all but the last handle gets overwritten and orphaned, and
-   * the orphans keep the event loop alive so the process never exits.
+   * Memoizes the launch promise, not the browser. render() runs concurrently,
+   * so checking `#browser === null` then awaiting is a race: every caller
+   * launches its own Chrome and the orphans keep the event loop alive forever.
    */
   async #browserInstance(): Promise<Browser> {
     const existing = this.#browser;
@@ -72,8 +65,7 @@ export class Renderer {
         })
         .then((browser) => {
           this.#browser = browser;
-          // If Chrome crashes or is killed, drop both handles so the next
-          // call relaunches cleanly.
+          // Drop both handles on crash so the next call relaunches cleanly.
           browser.on('disconnected', () => {
             this.#browser = null;
             this.#launching = null;
@@ -88,12 +80,7 @@ export class Renderer {
     return this.#launching;
   }
 
-  /**
-   * Shut the browser down after a period with no work.
-   *
-   * This agent is expected to run on a laptop. An idle Chrome process is a
-   * measurable battery draw for no benefit, and relaunching costs ~1s.
-   */
+  /** Idle Chrome is a real battery draw on a laptop; relaunch costs ~1s. */
   async closeIfIdle(idleMs: number): Promise<boolean> {
     if (!this.#browser || Date.now() - this.#lastUsed < idleMs) return false;
     await this.close();
@@ -115,8 +102,6 @@ export class Renderer {
     try {
       context = await browser.newContext({
         viewport: { width: this.#cfg.width, height: this.#cfg.height },
-        // deviceScaleFactor stays at 1. These are card thumbnails displayed
-        // well under 1280px; rendering at 2x doubles cost for no visible gain.
         deviceScaleFactor: 1,
         ignoreHTTPSErrors: true,
         reducedMotion: 'reduce',
@@ -155,9 +140,8 @@ export class Renderer {
 
       await page.waitForTimeout(this.#cfg.settleMs);
 
-      // Playwright's own screenshot() only emits png/jpeg. Going through CDP
-      // gets WebP directly, which matches what the Cloudflare backstop
-      // produces and keeps a single content type in R2.
+      // Playwright's screenshot() only emits png/jpeg; CDP gives WebP directly,
+      // matching what the backstop produces so R2 holds one content type.
       const client = await context.newCDPSession(page);
       const { data } = await client.send('Page.captureScreenshot', {
         format: 'webp',

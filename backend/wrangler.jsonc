@@ -23,11 +23,21 @@
 		"DAILY_BROWSER_MS": "540000",
 		// Tombstone a URL after this many failed attempts.
 		"MAX_ATTEMPTS": "3",
-		// How long a job waits for a local agent before the metered Browser Run
-		// backstop picks it up. Raise it to lean harder on the free local
-		// renderer and spend less Cloudflare browser time; lower it to keep the
-		// site fresher while your machine is asleep.
-		"BACKSTOP_DELAY_SEC": "180"
+		// This machine is the intended renderer. The Worker only spends metered
+		// Browser Run time when no local agent has polled recently, so these
+		// three values decide "is the Mac online, and if not, how patient are we".
+		//
+		// AGENT_ALIVE_SEC: an agent that polled within this window owns the
+		// queue and the backstop stays completely out of the way. The agent
+		// polls every 5s when idle, so 90s tolerates a lot of jitter.
+		"AGENT_ALIVE_SEC": "90",
+		// No agent online: how long a job waits before the backstop takes it.
+		// Short, because nothing else is coming.
+		"BACKSTOP_DELAY_SEC": "60",
+		// Agent online but a job is still this stale: the agent is up and not
+		// draining (wedged, or failing every render). Step in rather than let
+		// the page rot.
+		"BACKSTOP_STUCK_SEC": "900"
 	},
 	"browser": {
 		"binding": "BROWSER"

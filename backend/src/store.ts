@@ -1,14 +1,6 @@
 /**
- * D1 access layer.
- *
- * Every lookup here is batched. D1 limits that shape this file:
- *   - Bound parameters per query: 100          -> IN clauses are chunked at 100
- *   - Queries per Worker invocation: 50 (Free) -> a cron tick uses ~8
- *   - Rows read: 5M/day free                   -> every query hits an index
- *   - Rows written: 100k/day free              -> we write only on change
- *
- * Note the Workers Free CPU budget is 10ms per invocation. Nothing in here
- * loops over large result sets in JS; the database does the filtering.
+ * D1 access layer. Lookups are batched because D1 allows 100 bound parameters
+ * per query and 50 queries per Worker invocation on the free plan.
  */
 
 export type ShotStatus = 'pending' | 'claimed' | 'ok' | 'retry' | 'dead';
@@ -102,10 +94,7 @@ export async function recentStories(db: D1Database, limit: number): Promise<Stor
   return results ?? [];
 }
 
-/**
- * Drop story rows we no longer track, so the free-plan 500MB ceiling is never
- * a concern and `recentStories` stays cheap.
- */
+/** Keep the table bounded so recentStories stays cheap. */
 export async function pruneStories(db: D1Database, keep: number): Promise<number> {
   const res = await db
     .prepare(
@@ -141,10 +130,7 @@ export async function getShots(
   return found;
 }
 
-/**
- * Add URLs to the queue. Existing rows are left completely alone: an 'ok' row
- * must not be reset to 'pending', and a 'dead' row must not be resurrected.
- */
+/** DO NOTHING on conflict: never reset an 'ok' row or resurrect a 'dead' one. */
 export async function enqueue(
   db: D1Database,
   items: { urlKey: string; url: string }[]
@@ -160,11 +146,8 @@ export async function enqueue(
 }
 
 /**
- * Atomically hand a batch of jobs to one agent.
- *
- * D1 is single-threaded per database, so the UPDATE ... WHERE url_key IN
- * (SELECT ...) below cannot interleave with another claim. RETURNING gives us
- * the claimed rows without a second read.
+ * Atomically lease a batch of jobs. D1 is single-threaded per database, so this
+ * cannot interleave with another claim.
  */
 export async function claimJobs(
   db: D1Database,
@@ -196,10 +179,7 @@ export async function claimJobs(
   }));
 }
 
-/**
- * Jobs nobody claimed in time. If the local agent is asleep these are what the
- * metered Browser Run backstop picks up.
- */
+/** Jobs nobody claimed in time, for the metered backstop to pick up. */
 export async function staleJobs(
   db: D1Database,
   olderThanSec: number,
@@ -225,7 +205,7 @@ export async function staleJobs(
   }));
 }
 
-/** Return abandoned leases to the pool. An agent that slept mid-job hits this. */
+/** Return abandoned leases to the pool (an agent that slept mid-job). */
 export async function reclaimExpiredLeases(db: D1Database): Promise<number> {
   const res = await db
     .prepare(
@@ -258,10 +238,8 @@ export async function markOk(
 
 /**
  * Record a failure with exponential backoff, tombstoning after maxAttempts.
- *
- * This is the most important cost control in the project. A story sits on the
- * HN front page for 12-24h. Without a tombstone, one permanently dead URL is
- * retried on every tick for that whole window.
+ * Without the tombstone a dead URL is retried on every tick for the 12-24h it
+ * sits on the front page.
  */
 export async function markFailed(
   db: D1Database,
@@ -350,4 +328,53 @@ export async function addBudget(
     )
     .bind(day, browserMs, shots, agentShots)
     .run();
+}
+
+/* -------------------------------------------------------------------------- */
+/* Agent liveness                                                              */
+/* -------------------------------------------------------------------------- */
+
+export interface AgentPresence {
+  agentId: string | null;
+  lastSeen: number | null;
+  /** Seconds since the most recent poll, or null if no agent has ever polled. */
+  ageSec: number | null;
+}
+
+/** Stamped on every claim, including empty ones: an idle poll is proof of life. */
+export async function touchAgent(
+  db: D1Database,
+  agentId: string,
+  claimed: number
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO agents (agent_id, last_seen, claimed) VALUES (?, ?, ?)
+       ON CONFLICT(agent_id) DO UPDATE SET
+         last_seen = excluded.last_seen,
+         claimed   = agents.claimed + excluded.claimed`
+    )
+    .bind(agentId, nowSec(), claimed)
+    .run();
+}
+
+export async function lastAgentSeen(db: D1Database): Promise<AgentPresence> {
+  const row = await db
+    .prepare(`SELECT agent_id, last_seen FROM agents ORDER BY last_seen DESC LIMIT 1`)
+    .first<{ agent_id: string; last_seen: number }>();
+  if (!row) return { agentId: null, lastSeen: null, ageSec: null };
+  return {
+    agentId: row.agent_id,
+    lastSeen: row.last_seen,
+    ageSec: nowSec() - row.last_seen,
+  };
+}
+
+/** Drop long-gone agents so /status stays readable. */
+export async function pruneAgents(db: D1Database, olderThanSec: number): Promise<number> {
+  const res = await db
+    .prepare(`DELETE FROM agents WHERE last_seen < ?`)
+    .bind(nowSec() - olderThanSec)
+    .run();
+  return res.meta?.changes ?? 0;
 }

@@ -1,23 +1,43 @@
-import Link from 'next/link';
 import styles from './Footer.module.css';
 
-export default function Footer() {
-  const links = ['Guidelines', 'FAQ', 'Lists', 'API', 'Security', 'Legal', 'Apply to YC', 'Contact'];
+const LINKS = [
+  { label: 'Guidelines', href: 'https://news.ycombinator.com/newsguidelines.html' },
+  { label: 'FAQ', href: 'https://news.ycombinator.com/newsfaq.html' },
+  { label: 'Lists', href: 'https://news.ycombinator.com/lists' },
+  { label: 'API', href: 'https://github.com/HackerNews/API' },
+  { label: 'Security', href: 'https://news.ycombinator.com/security.html' },
+  { label: 'Legal', href: 'https://www.ycombinator.com/legal/' },
+  { label: 'Apply to YC', href: 'https://www.ycombinator.com/apply/' },
+  { label: 'Contact', href: 'mailto:hn@ycombinator.com' },
+];
 
+export default function Footer() {
   return (
     <footer className={styles.footer}>
       <div className={styles.container}>
         <div className={styles.links}>
-          {links.map((link) => (
-            <Link key={link} href="#" className={styles.link}>
-              {link}
-            </Link>
+          {LINKS.map(({ label, href }) => (
+            <a
+              key={label}
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={styles.link}
+            >
+              {label}
+            </a>
           ))}
         </div>
-        <div className={styles.searchBar}>
+        <form
+          className={styles.searchBar}
+          action="https://hn.algolia.com/"
+          method="get"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
           <label className={styles.label} htmlFor="footer-search">Search:</label>
-          <input id="footer-search" name="q" type="text" className={styles.input} />
-        </div>
+          <input id="footer-search" name="q" type="search" className={styles.input} />
+        </form>
       </div>
     </footer>
   );

@@ -1,10 +1,7 @@
 /**
- * URL normalization and content-addressed keying.
- *
- * Screenshots are keyed by a hash of the *normalized URL*, not by HN story id.
- * Reposts are common on HN: the same article often appears under several story
- * ids, and story-id keying re-renders the identical page every time. Keying by
- * URL means we render each distinct page exactly once, ever.
+ * Screenshots are keyed by a hash of the normalized URL, not by story id.
+ * Reposts put the same article under several ids, and id-keying would re-render
+ * the identical page each time.
  */
 
 const TRACKING_PARAMS: RegExp[] = [
@@ -27,12 +24,9 @@ function isTracking(key: string): boolean {
 }
 
 /**
- * Collapse cosmetically-different URLs onto one canonical form so that
- * `http://WWW.Example.com/post/?utm_source=hn#intro` and
- * `https://example.com/post` resolve to the same key.
- *
- * Returns null for anything we cannot or should not render (bad syntax,
- * non-http schemes such as mailto: or ftp:).
+ * Collapse cosmetically different URLs onto one canonical form, so
+ * `http://WWW.Example.com/post/?utm_source=hn#intro` and `https://example.com/post`
+ * share a key. Returns null for anything unrenderable (bad syntax, non-http scheme).
  */
 export function normalizeUrl(raw: string): string | null {
   let u: URL;
@@ -51,7 +45,7 @@ export function normalizeUrl(raw: string): string | null {
   u.password = '';
   if (u.port === '80' || u.port === '443') u.port = '';
 
-  // Drop tracking junk, then sort the survivors so param order cannot fork the key.
+  // Sort surviving params so order cannot fork the key.
   const params = [...u.searchParams.entries()]
     .filter(([k]) => !isTracking(k))
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -63,12 +57,12 @@ export function normalizeUrl(raw: string): string | null {
   }
 
   let out = u.toString();
-  // URL#toString always emits a trailing slash for a bare origin; strip it.
+  // URL#toString always emits a trailing slash for a bare origin.
   if (u.pathname === '/' && !u.search) out = out.replace(/\/$/, '');
   return out;
 }
 
-/** 80-bit content address. Collision risk is negligible at our scale. */
+/** 80-bit content address. */
 export async function urlKey(normalized: string): Promise<string> {
   const digest = await crypto.subtle.digest(
     'SHA-256',

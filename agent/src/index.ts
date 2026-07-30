@@ -1,13 +1,7 @@
 /**
- * BetterHacker local render agent.
- *
- * Claims screenshot jobs from the Worker, renders them with a real local
- * Chrome, and uploads the result. While this is running the Worker spends zero
- * metered browser time; when it stops, the Worker's Browser Run backstop picks
- * the queue back up after BACKSTOP_DELAY_SEC.
- *
- * The only credential is AGENT_TOKEN. Images are posted to the Worker rather
- * than written to R2 directly, so no storage keys ever live on this machine.
+ * Claims screenshot jobs from the Worker and renders them with local Chrome.
+ * Images are posted back rather than written to R2 directly, so AGENT_TOKEN is
+ * the only credential this machine needs.
  */
 import { hostname } from 'node:os';
 import { DEFAULT_RENDER, Renderer } from './render.ts';
@@ -87,8 +81,8 @@ async function processJob(job: Job): Promise<boolean> {
     return true;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    // A failure to reach the Worker is our problem, not the URL's. Reporting it
-    // as a job failure would burn one of that URL's limited attempts.
+    // Failing to reach the Worker is our problem, not the URL's: reporting it
+    // would burn one of that URL's limited attempts.
     if (message.startsWith('complete ')) {
       console.error(`upload failed ${job.urlKey}: ${message}`);
       return false;
@@ -102,8 +96,7 @@ async function processJob(job: Job): Promise<boolean> {
 async function tick(): Promise<number> {
   const jobs = await claim(CONCURRENCY);
   if (jobs.length === 0) return 0;
-  // The Worker leases at most CONCURRENCY jobs, so this is already bounded and
-  // needs no extra pool.
+  // Already bounded: the Worker leases at most CONCURRENCY jobs.
   await Promise.all(jobs.map(processJob));
   return jobs.length;
 }
@@ -126,16 +119,13 @@ async function main(): Promise<void> {
       if (n > 0) {
         await sleep(BUSY_POLL_MS);
       } else {
-        // Nothing to do: let Chrome go so an idle laptop is not holding a
-        // browser process open, then back off to the slow poll.
         await renderer.closeIfIdle(BROWSER_IDLE_MS);
         await sleep(IDLE_POLL_MS);
       }
     } catch (err) {
       consecutiveErrors++;
       const message = err instanceof Error ? err.message : String(err);
-      // Sleep/network loss shows up here. Back off instead of hot-looping, and
-      // cap so recovery after a lid-open is still quick.
+      // Sleep and network loss land here. Cap the backoff so waking is quick.
       const backoff = Math.min(IDLE_POLL_MS * 2 ** Math.min(consecutiveErrors, 5), 60_000);
       console.error(`tick failed (${consecutiveErrors}): ${message}; retrying in ${backoff}ms`);
       await sleep(backoff);

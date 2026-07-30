@@ -60,14 +60,6 @@
   color: var(--accent);
 }
 
-.subtitle {
-  font-family: var(--font-mono);
-  font-size: 0.65rem;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 2px;
-}
-
 .nav {
   display: none;
 }
