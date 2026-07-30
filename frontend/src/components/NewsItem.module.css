@@ -135,3 +135,86 @@
   height: 225px;
   object-fit: cover;
 }
+
+/* Fixed-size frame so the box is the same shape whether or not an image
+   exists, and never reflows when one arrives. */
+.previewFrame {
+  position: relative;
+  width: 400px;
+  height: 225px;
+  background: var(--bg-secondary);
+}
+
+.previewImg {
+  display: block;
+  width: 400px;
+  height: 225px;
+  object-fit: cover;
+  /* Blur-up: the capture resolves from soft to sharp instead of popping in. */
+  filter: blur(12px);
+  transform: scale(1.04);
+  opacity: 0;
+  transition: filter 0.35s ease-out, opacity 0.25s ease-out, transform 0.35s ease-out;
+}
+
+.previewImg[data-state='ready'] {
+  filter: blur(0);
+  transform: none;
+  opacity: 1;
+}
+
+.previewOverlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  overflow: hidden;
+}
+
+.previewLabel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  z-index: 1;
+}
+
+.previewSub {
+  font-size: 0.65rem;
+  letter-spacing: 0.5px;
+  text-transform: none;
+  color: #555;
+}
+
+.shimmer {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.05) 40%,
+    rgba(255, 102, 0, 0.08) 50%,
+    rgba(255, 255, 255, 0.05) 60%,
+    transparent 80%
+  );
+  background-size: 250% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes shimmer {
+  from { background-position: 150% 0; }
+  to   { background-position: -50% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shimmer { animation: none; }
+  .previewImg { transition: opacity 0.2s ease-out; filter: none; transform: none; }
+}

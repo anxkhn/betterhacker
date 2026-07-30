@@ -32,6 +32,9 @@ export function usePrefetchImages(
         function loadOne(key: string): Promise<void> {
             return new Promise<void>((resolve, reject) => {
                 const img = new Image();
+                // Speculative: must never contend with the page's own requests.
+                img.fetchPriority = 'low';
+                img.decoding = 'async';
                 img.onload = () => resolve();
                 img.onerror = () => reject();
                 img.src = `${R2_BUCKET_URL}/${key}`;
@@ -57,12 +60,25 @@ export function usePrefetchImages(
         }
 
         const queue = [...keysToFetch];
-        Promise.all(
-            Array.from({ length: Math.min(CONCURRENCY, queue.length) }, () => worker(queue))
-        );
+        const start = () => {
+            if (cancelled) return;
+            Promise.all(
+                Array.from({ length: Math.min(CONCURRENCY, queue.length) }, () =>
+                    worker(queue)
+                )
+            );
+        };
+
+        // Wait for an idle moment so these do not compete with first paint.
+        const hasIdle = typeof window.requestIdleCallback === 'function';
+        const handle = hasIdle
+            ? window.requestIdleCallback(start, { timeout: 2000 })
+            : window.setTimeout(start, 1200);
 
         return () => {
             cancelled = true;
+            if (hasIdle) window.cancelIdleCallback(handle);
+            else window.clearTimeout(handle);
         };
     }, [shotKeys, count]);
 }

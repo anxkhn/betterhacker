@@ -16,6 +16,7 @@ import Image from 'next/image';
 import { R2_BUCKET_URL } from '@/config';
 import { preloadImage } from '@/hooks/usePrefetchImages';
 import { useIntersectionObserver } from '@/hooks/useIntersectionObserver';
+import { shotKeyForUrl } from '@/shot-key';
 
 interface NewsItemProps {
   id: string;
@@ -41,9 +42,28 @@ export default function NewsItem({
   shouldPreloadImage = false
 }: NewsItemProps) {
   const [isHovered, setIsHovered] = useState(false);
-  const [imageError, setImageError] = useState(false);
-  const [imageLoaded, setImageLoaded] = useState(false);
-  const thumbnailPath = shot ? `${R2_BUCKET_URL}/${shot}` : null;
+  const [status, setStatus] = useState<'loading' | 'ready' | 'missing'>('loading');
+  // stories.json only covers the slice of the front page the Worker tracks.
+  // Anything past that arrives from the HN API with no `shot`, so fall back to
+  // deriving the key from the URL: reposts and previously captured pages still
+  // resolve.
+  const [derivedKey, setDerivedKey] = useState<string | null>(null);
+  const activeKey = shot ?? derivedKey;
+  const thumbnailPath = activeKey ? `${R2_BUCKET_URL}/${activeKey}` : null;
+
+  // Reset during render (the sanctioned React pattern) rather than in an
+  // effect, which would commit a wasted render first.
+  //
+  // The token includes whether `shot` is set, not just the key. A story with no
+  // screenshot yet resolves to a derived key that 404s; when the Worker later
+  // captures it, stories.json publishes the *same* key, so keying on the key
+  // alone would never retry and the box would read "No preview yet" forever.
+  const statusToken = `${activeKey ?? ''}|${shot ? 'published' : 'derived'}`;
+  const [seenToken, setSeenToken] = useState(statusToken);
+  if (seenToken !== statusToken) {
+    setSeenToken(statusToken);
+    setStatus('loading');
+  }
   const itemRef = useRef<HTMLDivElement>(null);
   const hasPreloaded = useRef(false);
   const shouldReduceMotion = useReducedMotion();
@@ -57,13 +77,21 @@ export default function NewsItem({
     threshold: 0,
   });
 
-  // Preload image when visible (only for stories that actually have one)
   useEffect(() => {
-    if (isVisible && shouldPreloadImage && shot && !hasPreloaded.current) {
+    if (shot) return;
+    let cancelled = false;
+    shotKeyForUrl(url).then((key) => {
+      if (!cancelled) setDerivedKey(key);
+    });
+    return () => { cancelled = true; };
+  }, [shot, url]);
+
+  useEffect(() => {
+    if (isVisible && shouldPreloadImage && activeKey && !hasPreloaded.current) {
       hasPreloaded.current = true;
-      preloadImage(shot);
+      preloadImage(activeKey);
     }
-  }, [isVisible, shouldPreloadImage, shot]);
+  }, [isVisible, shouldPreloadImage, activeKey]);
 
   const [initialY, setInitialY] = useState(0);
   // Pointer tracking runs through motion values so it stays off the React
@@ -163,7 +191,7 @@ export default function NewsItem({
 
       {createPortal(
         <AnimatePresence>
-          {isHovered && thumbnailPath && !imageError && (
+          {isHovered && (
             <motion.div
               className={styles.previewAnchor}
               style={{
@@ -183,20 +211,38 @@ export default function NewsItem({
                     : { type: 'spring', stiffness: 400, damping: 25, mass: 0.8 }
                 }
               >
-                <Image
-                  src={thumbnailPath}
-                  alt=""
-                  aria-hidden="true"
-                  width={400}
-                  height={225}
-                  loading="eager"
-                  onLoad={() => setImageLoaded(true)}
-                  onError={() => setImageError(true)}
-                  style={{
-                    opacity: imageLoaded ? 1 : 0,
-                    transition: 'opacity 0.2s ease-in-out'
-                  }}
-                />
+                <div className={styles.previewFrame}>
+                  {thumbnailPath && status !== 'missing' && (
+                    <Image
+                      src={thumbnailPath}
+                      alt=""
+                      aria-hidden="true"
+                      width={400}
+                      height={225}
+                      loading="eager"
+                      onLoad={() => setStatus('ready')}
+                      onError={() => setStatus('missing')}
+                      data-state={status}
+                      className={styles.previewImg}
+                    />
+                  )}
+
+                  {status !== 'ready' && (
+                    <div className={styles.previewOverlay}>
+                      {status === 'loading' ? (
+                        <>
+                          <span className={styles.shimmer} aria-hidden="true" />
+                          <span className={styles.previewLabel}>Loading preview</span>
+                        </>
+                      ) : (
+                        <span className={styles.previewLabel}>
+                          No preview yet
+                          <span className={styles.previewSub}>{domain}</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
               </motion.div>
             </motion.div>
           )}

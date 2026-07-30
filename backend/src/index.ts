@@ -63,7 +63,7 @@ interface Tuning {
 function tuning(env: Env): Tuning {
   const paid = (env.PLAN ?? 'free').toLowerCase() === 'paid';
   return {
-    storyDepth: paid ? 100 : 60,
+    storyDepth: paid ? 150 : 100,
     // Workers Free allows 50 external subrequests per invocation; HN item
     // lookups are external.
     hnFetchBudget: paid ? 120 : 40,

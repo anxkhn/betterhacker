@@ -166,6 +166,41 @@ export default function Home() {
     setReloadKey(key => key + 1);
   }, []);
 
+  // stories.json is republished whenever a capture completes, so re-read it
+  // periodically. Without this, screenshots finished after page load never
+  // appear until a manual reload. Cheap: the object is edge-cached for 60s.
+  useEffect(() => {
+    if (loading) return;
+    let cancelled = false;
+
+    const id = window.setInterval(async () => {
+      if (document.hidden) return;
+      try {
+        const res = await fetch(R2_STORIES_JSON_URL, { cache: 'no-store' });
+        if (!res.ok) return;
+        const fresh = await res.json();
+        if (cancelled || !Array.isArray(fresh) || fresh.length === 0) return;
+
+        setR2Stories(prev => {
+          const byId = new Map(prev.map(s => [s.id, s]));
+          let changed = prev.length !== fresh.length;
+          for (const story of fresh as HNItem[]) {
+            const old = byId.get(story.id);
+            if (!old || old.shot !== story.shot) changed = true;
+          }
+          return changed ? dedupeById(fresh as HNItem[]) : prev;
+        });
+      } catch {
+        // Transient; the next tick will retry.
+      }
+    }, 60_000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [loading]);
+
   if (loading) {
     return (
       <div className={styles.container}>
