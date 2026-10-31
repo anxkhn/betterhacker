@@ -35,6 +35,8 @@ interface NewsItemProps {
 
 const PREVIEW_OFFSET_X = 40;
 const PREVIEW_OFFSET_Y = 135;
+const PREVIEW_W = 400;
+const PREVIEW_H = 225;
 
 export default function NewsItem({
   id, rank, title, url, domain, points, user, time, comments,
@@ -104,22 +106,38 @@ export default function NewsItem({
     mass: 0.5
   });
 
-  const handleMouseEnter = (e: React.MouseEvent) => {
-    const yPos = e.clientY - PREVIEW_OFFSET_Y;
+  // Keep the 400x225 preview inside the viewport: flip it to the left of the
+  // pointer near the right edge and clamp its top.
+  const previewX = (clientX: number) =>
+    clientX + PREVIEW_OFFSET_X + PREVIEW_W > window.innerWidth
+      ? Math.max(8, clientX - PREVIEW_OFFSET_X - PREVIEW_W)
+      : clientX + PREVIEW_OFFSET_X;
+
+  const handleMouseEnter = (e: React.PointerEvent) => {
+    // Touch and pen taps synthesize hover; the preview is a pointer-only aid.
+    if (e.pointerType !== 'mouse') return;
+    const yPos = Math.min(
+      Math.max(8, e.clientY - PREVIEW_OFFSET_Y),
+      window.innerHeight - PREVIEW_H - 8
+    );
     setInitialY(yPos);
     // The spring subscribes to changes on its source, so resetting the source
     // alone leaves the spring sitting at its stale position. Snap both.
     mouseYDelta.jump(0);
     springY.jump(0);
-    pointerX.jump(e.clientX + PREVIEW_OFFSET_X);
+    pointerX.jump(previewX(e.clientX));
 
     setIsHovered(true);
   };
 
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (shouldReduceMotion) return;
-    mouseYDelta.set(e.clientY - PREVIEW_OFFSET_Y - initialY);
-    pointerX.set(e.clientX + PREVIEW_OFFSET_X);
+  const handleMouseMove = (e: React.PointerEvent) => {
+    if (shouldReduceMotion || e.pointerType !== 'mouse') return;
+    const y = Math.min(
+      Math.max(8, e.clientY - PREVIEW_OFFSET_Y),
+      window.innerHeight - PREVIEW_H - 8
+    );
+    mouseYDelta.set(y - initialY);
+    pointerX.set(previewX(e.clientX));
   };
 
   return (
@@ -131,9 +149,9 @@ export default function NewsItem({
         animate={{ opacity: 1, y: 0 }}
         whileHover={shouldReduceMotion ? undefined : { scale: 1.01 }}
         transition={{ duration: 0.2 }}
-        onMouseEnter={handleMouseEnter}
-        onMouseLeave={() => setIsHovered(false)}
-        onMouseMove={handleMouseMove}
+        onPointerEnter={handleMouseEnter}
+        onPointerLeave={() => setIsHovered(false)}
+        onPointerMove={handleMouseMove}
       >
         <span className={styles.rank}>{rank}.</span>
 

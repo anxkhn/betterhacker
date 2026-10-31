@@ -1,0 +1,19 @@
+[Unit]
+Description=BetterHacker static frontend
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/hermes/betterhacker
+ExecStart=/home/hermes/.nvm/versions/node/v24.12.0/bin/node deploy/server.mjs
+Environment=PORT=8791
+Environment=BETTERHACKER_DATA=/home/hermes/betterhacker.news/data
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+UMask=0077
+
+[Install]
+WantedBy=default.target

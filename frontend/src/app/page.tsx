@@ -182,18 +182,19 @@ export default function Home() {
         if (cancelled || !Array.isArray(fresh) || fresh.length === 0) return;
 
         setR2Stories(prev => {
-          const byId = new Map(prev.map(s => [s.id, s]));
           let changed = prev.length !== fresh.length;
-          for (const story of fresh as HNItem[]) {
-            const old = byId.get(story.id);
-            if (!old || old.shot !== story.shot) changed = true;
+          for (const [index, story] of (fresh as HNItem[]).entries()) {
+            const old = prev[index];
+            if (!old || old.id !== story.id || old.shot !== story.shot ||
+                old.points !== story.points || old.comments_count !== story.comments_count ||
+                old.title !== story.title || old.time_ago !== story.time_ago) changed = true;
           }
           return changed ? dedupeById(fresh as HNItem[]) : prev;
         });
       } catch {
         // Transient; the next tick will retry.
       }
-    }, 60_000);
+    }, 300_000);
 
     return () => {
       cancelled = true;

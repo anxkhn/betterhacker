@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { request } from 'node:http';
+import { readFile } from 'node:fs/promises';
+
+const child = spawn(process.execPath, [new URL('./server.mjs', import.meta.url).pathname], {
+  env: { ...process.env, PORT: '0' }, stdio: ['ignore', 'pipe', 'pipe'],
+});
+const exited = once(child, 'exit');
+const timeout = setTimeout(() => child.kill('SIGKILL'), 20_000);
+let errors = '';
+child.stderr.on('data', chunk => { errors += chunk; });
+
+try {
+  const base = await new Promise((resolve, reject) => {
+    child.stdout.on('data', chunk => {
+      const match = /http:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk));
+      if (match) resolve(`http://127.0.0.1:${match[1]}`);
+    });
+    child.once('error', reject);
+    child.once('exit', () => reject(new Error(`Server exited before ready: ${errors}`)));
+  });
+  const get = (url, method = 'GET') => new Promise((resolve, reject) => {
+    const req = request(base, { method, path: url }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => resolve({ code: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  const home = await get('/');
+  assert.equal(home.code, 200);
+  assert.equal(home.headers['cache-control'], 'no-cache');
+  assert.equal(home.headers['x-content-type-options'], 'nosniff');
+  assert.equal(home.headers['x-frame-options'], 'DENY');
+  assert.equal(home.headers['referrer-policy'], 'no-referrer');
+  assert.ok(home.headers['permissions-policy']);
+  const csp = home.headers['content-security-policy'];
+  assert.ok(csp.includes('form-action https://hn.algolia.com'));
+  assert.ok(csp.includes("img-src 'self' data:"));
+  assert.ok(csp.includes('https://hacker-news.firebaseio.com'));
+  assert.ok(!csp.split(';').find(value => value.trim().startsWith('script-src')).includes('unsafe-inline'));
+  for (const match of home.body.toString().matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    if (!/\bsrc\s*=/i.test(match[1])) {
+      assert.ok(csp.includes(createHash('sha256').update(match[2]).digest('base64')));
+    }
+  }
+  const head = await get('/', 'HEAD');
+  assert.equal(head.body.length, 0);
+  assert.equal(Number(head.headers['content-length']), home.body.length);
+  assert.equal((await get('/index.html')).code, 200);
+  assert.equal((await get('/404')).code, 200);
+  const stories = await get('/stories.json');
+  assert.equal(stories.code, 200);
+  assert.equal(stories.headers['cache-control'], 'no-store');
+  const items = JSON.parse(stories.body);
+  const dataRoot = process.env.BETTERHACKER_DATA || '/home/hermes/betterhacker.news/data';
+  const snapshot = JSON.parse(await readFile(`${dataRoot}/current.json`, 'utf8'));
+  assert.equal(items.length, Math.min(40, snapshot.feeds.top.length));
+  assert.deepEqual(Object.keys(items[0]).sort(), ['id', 'title', 'points', 'user', 'time', 'time_ago', 'comments_count', 'type', 'url', 'domain', 'shot'].sort());
+  assert.equal(items[0].id, snapshot.feeds.top[0].id);
+  assert.equal(items[0].points, snapshot.feeds.top[0].score);
+  assert.equal(items[0].shot, `${items[0].id}.webp`);
+  const preview = await get(`/previews/${items[0].shot}`);
+  assert.ok([200, 404].includes(preview.code));
+  if (preview.code === 200) assert.equal(preview.headers['content-type'], 'image/webp');
+  for (const route of ['/healthz', '/api/status']) {
+    const response = await get(route);
+    const status = JSON.parse(response.body);
+    assert.equal(response.code, status.ok ? 200 : 503);
+    assert.equal(status.feeds.top.count, snapshot.feeds.top.length);
+    assert.ok(status.generated_at && status.feeds.top.generated_at && status.thumbnail_stats);
+    assert.equal(response.headers['cache-control'], 'no-store');
+  }
+  const asset = [...home.body.toString().matchAll(/src="([^"?]+\.js)(?:\?[^"]*)?"/g)][0]?.[1];
+  assert.ok(asset);
+  const js = await get(asset);
+  assert.equal(js.code, 200);
+  assert.match(js.headers['content-type'], /javascript/);
+  assert.match(js.headers['cache-control'], /immutable/);
+  for (const route of ['/%2e%2e/README.md', '/%2f..%2fREADME.md', '/foo%5cbar', '/%00', '/%zz']) {
+    assert.equal((await get(route)).code, 400, route);
+  }
+  for (const route of ['/previews/no.webp', '/previews/12.svg', '/api/proxy', '/missing-file.js']) {
+    assert.equal((await get(route)).code, 404, route);
+  }
+  const post = await get('/stories.json', 'POST');
+  assert.equal(post.code, 405);
+  assert.equal(post.headers.allow, 'GET, HEAD');
+  console.log(`Smoke passed: static export, CSP hashes, ${items.length} stories, previews, health, HEAD, traversal, methods, hashed JS`);
+} finally {
+  child.kill('SIGTERM');
+  await exited;
+  clearTimeout(timeout);
+}

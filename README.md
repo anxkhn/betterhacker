@@ -263,3 +263,57 @@ captured yet, which is expected for new stories and permanent for tombstoned URL
 ## License
 
 MIT
+
+## Azure static frontend
+
+`deploy/server.mjs` serves the existing `frontend/out` export using Node.js 24
+and built-in modules. The Azure user service sets `PORT=8791` and binds to
+`127.0.0.1:8791`; the standalone server default remains 8792. Build the frontend with
+`NEXT_PUBLIC_PREVIEW_URL=/previews` and `NEXT_PUBLIC_STORIES_URL=/stories.json`.
+Set `NEXT_PUBLIC_SITE_URL` to the current public tunnel URL before building.
+
+The user service definition is `deploy/betterhacker-frontend.service`. Its
+working directory is `/home/hermes/betterhacker`, and its Node executable is
+`/home/hermes/.nvm/versions/node/v24.12.0/bin/node`. The existing quick tunnel
+continues to target port 8791, preserving its current public URL. The old
+`betterhacker-web` service is disabled. An authenticated named Cloudflare domain is not
+configured; the current quick-tunnel URL is temporary.
+
+All routes accept GET and HEAD only:
+
+- `/stories.json` returns up to 40 stories from `current.json`'s `feeds.top` in
+  snapshot order. Fields are `id`, `title`, `points`, `user`, `time`, `time_ago`,
+  `comments_count`, `type`, `url`, `domain`, and `shot`. `score`, `by`, and
+  `descendants` map to `points`, `user`, and `comments_count`. `type` is `story`,
+  and `shot` is `<id>.webp`. Missing or non-HTTP story URLs fall back to the HN
+  discussion URL. The frontend can fetch additional stories directly from HN.
+- `/previews/<numeric-id>.webp` streams `media/<numeric-id>.webp`. Missing images
+  return 404, including stories beyond the snapshot that have no local preview.
+- `/healthz` and `/api/status` return the same JSON with `ok`, `fresh`,
+  `generated_at`, `age_seconds`, `max_age_seconds`, `snapshot_mtime`, `feeds`,
+  and `thumbnail_stats`. Each feed has `generated_at`, `age_seconds`, and
+  `count`. Both snapshot and top-feed stamps must be at most 900 seconds old,
+  and the top feed must contain stories, for HTTP 200. Otherwise these routes
+  return 503. Unreadable or invalid snapshots return 503 on all data routes;
+  readable stale stories remain available through `/stories.json` with HTTP 200.
+- Other paths serve export files, directory `index.html`, or a matching `.html`
+  file. Invalid paths return 400, missing files return 404, and other methods
+  return 405. There are no mutation or proxy endpoints.
+
+`BETTERHACKER_DATA` defaults to `/home/hermes/betterhacker.news/data`. This is a
+read-only dependency on the existing runtime, not a worker migration. Keep the
+existing `betterhacker-refresh` user timer and its safe five-minute jobs. The
+server does not generate previews, enqueue work, or modify that repository.
+
+Static files and previews stream from disk. Snapshot reads are capped at 4 MiB,
+and each exported HTML file is capped at 8 MiB during startup CSP hashing.
+Traversal and symlinks are rejected. HTML and previews use `no-cache`; JSON
+data uses `no-store`; only hashed Next.js JavaScript gets immutable caching.
+The CSP permits local scripts plus hashes of exported inline scripts, local
+images including data URLs, local fonts, direct HN API connections, inline
+styles, and search form submissions to `https://hn.algolia.com`. Restart the
+server after rebuilding the export to refresh its script hashes. Root and file
+checks use Linux `/proc/self/fd`, so this server targets the Azure Linux VM.
+
+Run `node deploy/smoke.mjs` with Node.js 24 for a supervised route smoke check.
+It starts a temporary local server and stops it before exiting.
