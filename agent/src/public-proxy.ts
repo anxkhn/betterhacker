@@ -41,8 +41,12 @@ export async function resolvePublic(host: string, resolve: Resolver = (name) => 
 
 const HOP_HEADERS = ['connection', 'proxy-connection', 'proxy-authorization', 'keep-alive', 'transfer-encoding', 'upgrade', 'te', 'trailer'];
 
-export async function startPublicProxy(options?: { hosts?: Set<string> }) {
+export async function startPublicProxy(options?: {
+  hosts?: Set<string>;
+  isAllowedHost?: (hostname: string) => boolean;
+}) {
   const hosts = options?.hosts ?? await loadHosts();
+  const isAllowedHost = options?.isAllowedHost;
   const sockets = new Set<Socket>();
   const track = (socket: Socket) => {
     sockets.add(socket);
@@ -54,7 +58,7 @@ export async function startPublicProxy(options?: { hosts?: Set<string> }) {
     try {
       const url = publicTarget(incoming.url ?? '');
       if (url.protocol !== 'http:') throw new Error('HTTPS requires CONNECT');
-      if (blocksHostname(hosts, url.hostname)) throw new Error('blocked by 1Hosts');
+      if (blocksHostname(hosts, url.hostname) && !isAllowedHost?.(url.hostname)) throw new Error('blocked by 1Hosts');
       const pinned = await resolvePublic(url.hostname);
       if (incoming.destroyed) return;
       const headers: IncomingHttpHeaders = { ...incoming.headers, host: url.host };
@@ -85,7 +89,7 @@ export async function startPublicProxy(options?: { hosts?: Set<string> }) {
       const authority = incoming.url ?? '';
       if (!/^(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9._-]+):(80|443)$/.test(authority)) throw new Error('blocked authority');
       const url = publicTarget(`https://${authority}`);
-      if (blocksHostname(hosts, url.hostname)) throw new Error('blocked by 1Hosts');
+      if (blocksHostname(hosts, url.hostname) && !isAllowedHost?.(url.hostname)) throw new Error('blocked by 1Hosts');
       const pinned = await resolvePublic(url.hostname);
       if (client.destroyed) return;
       const upstream = track(connect({ host: pinned.address, family: pinned.family, port: Number(authority.endsWith(':80') ? 80 : 443) }));

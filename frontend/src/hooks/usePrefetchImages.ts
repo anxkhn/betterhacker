@@ -5,18 +5,18 @@ import { R2_BUCKET_URL } from '@/config';
 
 const requestedUrls = new Set<string>();
 
-function hasHoverPointer(): boolean {
+function isSaveDataEnabled(): boolean {
+    if (typeof navigator === 'undefined') return false;
     return (
-        typeof window !== 'undefined' &&
-        window.matchMedia('(hover: hover) and (pointer: fine)').matches
+        (navigator as Navigator & { connection?: { saveData?: boolean } })
+            .connection?.saveData === true
     );
 }
 
 /**
  * Sequentially prefetches screenshots one after another (waterfall order) to
- * warm the browser cache ahead of the user's scroll position.
- *
- * No-ops on devices without a real hover capability.
+ * warm the browser cache ahead of the user's scroll position on both desktop
+ * and mobile. Skips only when the browser reports Save-Data is enabled.
  */
 export function usePrefetchImages(
     shotKeys: string[],
@@ -26,7 +26,7 @@ export function usePrefetchImages(
 
     useEffect(() => {
         if (shotKeys.length === 0) return;
-        if (!hasHoverPointer()) return;
+        if (isSaveDataEnabled()) return;
 
         const keysToFetch = shotKeys.slice(0, count);
         let cancelled = false;
@@ -58,7 +58,7 @@ export function usePrefetchImages(
             if (!cancelled) {
                 void runWaterfall();
             }
-        }, 250);
+        }, 150);
 
         return () => {
             cancelled = true;
@@ -71,7 +71,7 @@ export function usePrefetchImages(
  * Preload a single screenshot (for IntersectionObserver triggers).
  */
 export function preloadImage(shotKey: string): void {
-    if (!shotKey || !hasHoverPointer()) return;
+    if (!shotKey || isSaveDataEnabled()) return;
     const url = `${R2_BUCKET_URL}/${shotKey}`;
     if (requestedUrls.has(url)) return;
     requestedUrls.add(url);

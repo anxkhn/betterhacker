@@ -95,6 +95,15 @@ try {
     assert.equal(response.code, status.ok ? 200 : 503);
     assert.equal(status.feeds.top.count, snapshot.feeds.top.length);
     assert.ok(status.generated_at && status.feeds.top.generated_at && status.thumbnail_stats);
+    assert.ok(status.preview_coverage && typeof status.preview_coverage === 'object');
+    assert.equal(status.preview_coverage.total_top, Math.min(100, snapshot.feeds.top.length));
+    assert.equal(
+      status.preview_coverage.captured + status.preview_coverage.pending + status.preview_coverage.failed,
+      status.preview_coverage.total_top
+    );
+    assert.equal(typeof status.preview_coverage.top_30_captured, 'number');
+    assert.ok(status.preview_coverage.by_error_code && typeof status.preview_coverage.by_error_code === 'object');
+    assert.ok(Array.isArray(status.missing_previews));
     assert.equal(response.headers['cache-control'], 'no-store');
   }
   const asset = [...home.body.toString().matchAll(/src="([^"?]+\.js)(?:\?[^"]*)?"/g)][0]?.[1];

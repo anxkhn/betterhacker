@@ -91,20 +91,25 @@ pending.sort((a, b) => {
   return attempted(a) - attempted(b);
 });
 
-const proxy = await startPublicProxy();
-const renderer = new Renderer({ ...DEFAULT_RENDER,
+let renderer: Renderer | undefined;
+const proxy = await startPublicProxy({
+  isAllowedHost: (hostname) => renderer?.isActiveNavigationHost(hostname) ?? false,
+});
+renderer = new Renderer({ ...DEFAULT_RENDER,
   channel: process.env.BETTERHACKER_CHROMIUM_CHANNEL,
   executablePath: process.env.BETTERHACKER_CHROMIUM_PATH,
   proxy: { server: proxy.server, bypass: '<-loopback>' },
   publicOnly: true, captureTimeoutMs: 16_000, rejectBotWalls: true, requireBlocker: true,
 });
 let stopping = false;
-const stop = () => { stopping = true; void renderer.close(); };
+const stop = () => { stopping = true; void renderer?.close(); };
 process.once('SIGTERM', stop);
 process.once('SIGINT', stop);
-const batchSize = Math.min(100, Math.max(1, Number(process.env.CAPTURE_BATCH_SIZE) || 24));
+const batchSize = Math.min(100, Math.max(1, Number(process.env.CAPTURE_BATCH_SIZE) || 50));
 const deadline = setTimeout(stop, Math.min(600_000, Math.max(220_000, Number(process.env.CAPTURE_RUN_MS) || 220_000)));
 let cursor = 0;
+let capturedCount = 0;
+let failedCount = 0;
 const batch = pending.slice(0, batchSize);
 let publication = Promise.resolve();
 function publish(): Promise<void> {
@@ -139,6 +144,7 @@ try {
         await atomicWrite(join(shots, `${story.id}.webp`), image);
         entry = { url, captured_at: new Date().toISOString(), attempted_at, status: 'success', failures: 0,
           renderer_version: RENDERER_VERSION };
+        capturedCount++;
         console.log(`captured ${story.id} ${url}`);
       } catch (error) {
         if (stopping) break;
@@ -147,6 +153,7 @@ try {
           retry_at: new Date(Date.now() + Math.min(86_400_000, 300_000 * 2 ** Math.min(failures - 1, 9))).toISOString(),
           renderer_version: previous?.renderer_version, code: classifyCaptureFailure(error),
           error: String(error).slice(0, 300) };
+        failedCount++;
         console.log(`failed ${story.id} ${entry.error}`);
       }
       cache[story.id] = entry;
@@ -157,4 +164,6 @@ try {
   clearTimeout(deadline);
   await renderer.close();
   await proxy.close();
+  const remainingCount = Math.max(0, pending.length - capturedCount - failedCount);
+  console.log(`summary captured=${capturedCount} failed=${failedCount} remaining=${remainingCount}`);
 }

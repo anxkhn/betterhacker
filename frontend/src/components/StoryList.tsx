@@ -49,6 +49,21 @@ const SWIPE_THRESHOLD = 48;
 
 const VIEW_STORAGE_KEY = "betterhacker:mobile-view";
 const VIEW_CHANGE_EVENT = "betterhacker:view-change";
+const MOBILE_MEDIA_QUERY = "(max-width: 768px)";
+
+function subscribeIsMobile(callback: () => void) {
+  const mq = window.matchMedia(MOBILE_MEDIA_QUERY);
+  mq.addEventListener("change", callback);
+  return () => mq.removeEventListener("change", callback);
+}
+
+function getIsMobileSnapshot(): boolean {
+  return window.matchMedia(MOBILE_MEDIA_QUERY).matches;
+}
+
+function getIsMobileServerSnapshot(): boolean {
+  return false;
+}
 
 function subscribeMobileView(callback: () => void) {
   window.addEventListener(VIEW_CHANGE_EVENT, callback);
@@ -159,6 +174,12 @@ export default function StoryList({
     getMobileViewServerSnapshot
   );
 
+  const isMobile = useSyncExternalStore(
+    subscribeIsMobile,
+    getIsMobileSnapshot,
+    getIsMobileServerSnapshot
+  );
+
   const loadTriggerRef = useRef<HTMLDivElement>(null);
   const inView = useIntersectionObserver(loadTriggerRef, {
     rootMargin: "800px",
@@ -189,9 +210,9 @@ export default function StoryList({
     () => allItems.map((s) => s.shot).filter((k): k is string => !!k),
     [allItems]
   );
-  // Sequentially waterfall-load screenshots up to 75 stories ahead of the current
-  // viewport (even before scrolling, starting at 105) so hovers hit warm cache.
-  usePrefetchImages(shotKeys, visibleCount + 75);
+  // Sequentially waterfall-load screenshots ahead of the current viewport:
+  // +75 on desktop (starting at 105) and +30 on mobile (starting at 60).
+  usePrefetchImages(shotKeys, visibleCount + (isMobile ? 30 : 75));
 
   const moreToCome =
     loadingMore || preloading || hasMore || visibleCount < itemCount;
@@ -560,6 +581,7 @@ export default function StoryList({
                       <span className={styles.previewLabel}>
                         No preview yet
                         <span className={styles.previewSub}>
+                          Capture queued ·{" "}
                           {displayItem.domain || "news.ycombinator.com"}
                         </span>
                       </span>

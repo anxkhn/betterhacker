@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect, useSyncExternalStore } from 'react';
 import Link from 'next/link';
-import { Terminal, Search, X } from 'lucide-react';
+import { Terminal, Search, X, Image as ImageIcon, List } from 'lucide-react';
 import styles from './Header.module.css';
 import { SITE_NAME } from '@/config';
 
@@ -106,19 +106,23 @@ export default function Header() {
               type="button"
               className={styles.viewToggleBtn}
               data-active={mobileView === 'previews' || undefined}
+              aria-label="Previews view"
+              title="Previews"
               aria-pressed={mobileView === 'previews'}
               onClick={() => setMobileView('previews')}
             >
-              Previews
+              <ImageIcon size={16} aria-hidden="true" />
             </button>
             <button
               type="button"
               className={styles.viewToggleBtn}
               data-active={mobileView === 'compact' || undefined}
+              aria-label="Compact view"
+              title="Compact"
               aria-pressed={mobileView === 'compact'}
               onClick={() => setMobileView('compact')}
             >
-              Compact
+              <List size={16} aria-hidden="true" />
             </button>
           </div>
 

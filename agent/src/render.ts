@@ -414,6 +414,8 @@ const BLOCKED_TYPES = new Set(['media', 'websocket', 'eventsource', 'manifest'])
 
 /** Each extension-enabled capture owns an ephemeral profile. Limit Chrome memory use. */
 export class Renderer {
+  readonly activeNavigationHosts = new Set<string>();
+  #activeNavigationHostCounts = new Map<string, number>();
   #contexts = new Set<BrowserContext>();
   #active = 0;
   #waiting: (() => void)[] = [];
@@ -426,6 +428,32 @@ export class Renderer {
 
   constructor(cfg: RenderConfig = DEFAULT_RENDER) {
     this.#cfg = cfg;
+  }
+
+  isActiveNavigationHost(hostname: string): boolean {
+    const normalized = hostname.toLowerCase().replace(/\.$/, '');
+    return Boolean(normalized) && this.activeNavigationHosts.has(normalized);
+  }
+
+  #trackNavigationHost(hostname: string, tracked: Set<string>): void {
+    const normalized = hostname.toLowerCase().replace(/\.$/, '');
+    if (!normalized || tracked.has(normalized)) return;
+    tracked.add(normalized);
+    this.#activeNavigationHostCounts.set(normalized, (this.#activeNavigationHostCounts.get(normalized) ?? 0) + 1);
+    this.activeNavigationHosts.add(normalized);
+  }
+
+  #releaseNavigationHosts(tracked: Set<string>): void {
+    for (const host of tracked) {
+      const next = (this.#activeNavigationHostCounts.get(host) ?? 1) - 1;
+      if (next <= 0) {
+        this.#activeNavigationHostCounts.delete(host);
+        this.activeNavigationHosts.delete(host);
+      } else {
+        this.#activeNavigationHostCounts.set(host, next);
+      }
+    }
+    tracked.clear();
   }
 
   /** Idle Chrome is a real battery draw on a laptop; relaunch costs ~1s. */
@@ -496,7 +524,13 @@ export class Renderer {
     let context: BrowserContext | null = null;
     let deadline: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
+    const trackedHosts = new Set<string>();
     try {
+      try {
+        this.#trackNavigationHost(new URL(url).hostname, trackedHosts);
+      } catch {
+        // Invalid URLs fail downstream during navigation.
+      }
       const directPdf = isPdfUrl(url);
       if (directPdf) {
         try {
@@ -573,13 +607,18 @@ export class Renderer {
         } catch {
           return route.abort();
         }
-        const safeSubresource = ['chrome-extension:', 'blob:', 'data:'].includes(target.protocol) &&
-          !route.request().isNavigationRequest();
+        const isNavigation = route.request().isNavigationRequest();
+        if (isNavigation && target.hostname && ['http:', 'https:'].includes(target.protocol)) {
+          this.#trackNavigationHost(target.hostname, trackedHosts);
+        }
+        const safeSubresource = ['chrome-extension:', 'blob:', 'data:'].includes(target.protocol) && !isNavigation;
         if (this.#cfg.publicOnly && !safeSubresource) {
           if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password ||
               (target.port && !['80', '443'].includes(target.port))) return route.abort();
         }
-        if (hosts.size && target.hostname && blocksHostname(hosts, target.hostname)) return route.abort('blockedbyclient');
+        if (!isNavigation && hosts.size && target.hostname && blocksHostname(hosts, target.hostname)) {
+          return route.abort('blockedbyclient');
+        }
         if (BLOCKED_TYPES.has(route.request().resourceType())) return route.abort();
         return route.continue();
       });
@@ -678,6 +717,7 @@ export class Renderer {
       if (timedOut) throw new CaptureError('timeout', 'Capture deadline exceeded');
       throw error;
     } finally {
+      this.#releaseNavigationHosts(trackedHosts);
       clearTimeout(deadline);
       await context?.close().catch(() => undefined);
       if (context) this.#contexts.delete(context);

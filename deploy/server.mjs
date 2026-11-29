@@ -111,7 +111,16 @@ function age(stamp) {
   return Number.isFinite(value) ? Math.max(0, Math.floor((Date.now() - value) / 1000)) : null;
 }
 
-function status({ data, stat }) {
+function storyUrl(item) {
+  let url = `https://news.ycombinator.com/item?id=${item.id}`;
+  try {
+    const parsed = new URL(item.url);
+    if (['http:', 'https:'].includes(parsed.protocol)) url = parsed.href;
+  } catch {}
+  return url;
+}
+
+function status({ data, stat }, captures = {}) {
   const snapshotAge = age(data.generated_at);
   const feeds = Object.fromEntries(Object.entries(data.feeds).map(([name, items]) => {
     const generated = data.feed_generated_at?.[name] || null;
@@ -119,10 +128,66 @@ function status({ data, stat }) {
   }));
   const topAge = feeds.top.age_seconds;
   const fresh = snapshotAge !== null && snapshotAge <= maxAge && topAge !== null && topAge <= maxAge;
+  const topStories = data.feeds.top
+    .filter(item => Number.isSafeInteger(item?.id) && item.id > 0)
+    .map((item, index) => ({ item, rank: Number.isFinite(item.rank) ? item.rank : index + 1 }))
+    .sort((a, b) => a.rank - b.rank)
+    .slice(0, 100);
+  let captured = 0;
+  let top30Captured = 0;
+  let pending = 0;
+  let failed = 0;
+  const byErrorCode = {};
+  const missingPreviews = [];
+  for (let index = 0; index < topStories.length; index++) {
+    const { item, rank } = topStories[index];
+    const rawEntry = captures[String(item.id)];
+    const entry = rawEntry && item.url && rawEntry.url === item.url ? rawEntry : null;
+    if (entry?.captured_at) {
+      captured++;
+      if (index < 30) top30Captured++;
+      continue;
+    }
+    const itemStatus = entry?.status === 'failed' ? 'failed' : 'pending';
+    if (itemStatus === 'failed') {
+      failed++;
+      const code = entry.code || 'unknown';
+      byErrorCode[code] = (byErrorCode[code] || 0) + 1;
+    } else {
+      pending++;
+    }
+    if (missingPreviews.length < 30) {
+      const url = storyUrl(item);
+      missingPreviews.push({
+        rank,
+        id: item.id,
+        domain: new URL(url).hostname.replace(/^www\./, ''),
+        url,
+        status: itemStatus,
+        code: entry?.code ?? null,
+        error: entry?.error ?? null,
+        failures: entry?.failures ?? 0,
+        retry_at: entry?.retry_at ?? null,
+      });
+    }
+  }
   return {
     ok: fresh && feeds.top.count > 0, fresh, generated_at: data.generated_at || null,
     age_seconds: snapshotAge, max_age_seconds: maxAge, snapshot_mtime: stat.mtime.toISOString(),
     feeds, thumbnail_stats: data.thumbnail_stats || {},
+    screenshots: {
+      ready: data.feeds.top.filter(item => captures[String(item.id)]?.captured_at && captures[String(item.id)]?.url === item.url).length,
+      total: data.feeds.top.length,
+    },
+    preview_coverage: {
+      total_top: topStories.length,
+      captured,
+      top_30_captured: top30Captured,
+      pending,
+      failed,
+      by_error_code: byErrorCode,
+    },
+    missing_previews: missingPreviews,
   };
 }
 
@@ -130,11 +195,7 @@ function story(item, captures) {
   const seconds = Math.max(0, Math.floor(Date.now() / 1000 - item.time));
   const [amount, unit] = seconds < 3600 ? [Math.floor(seconds / 60), 'minute']
     : seconds < 86400 ? [Math.floor(seconds / 3600), 'hour'] : [Math.floor(seconds / 86400), 'day'];
-  let url = `https://news.ycombinator.com/item?id=${item.id}`;
-  try {
-    const parsed = new URL(item.url);
-    if (['http:', 'https:'].includes(parsed.protocol)) url = parsed.href;
-  } catch {}
+  const url = storyUrl(item);
   return {
     id: item.id, title: item.title, points: item.score || 0, user: item.by || '',
     time: item.time, time_ago: `${amount} ${unit}${amount === 1 ? '' : 's'} ago`,
@@ -201,7 +262,6 @@ const server = createServer(async (req, res) => {
     if (['/stories.json', '/healthz', '/api/status'].includes(pathname)) {
       try {
         const current = await snapshot();
-        const health = status(current);
         let captures = {};
         try {
           captures = JSON.parse((await readBounded(dataRoot, 'screenshot-cache.json', 4 * 1024 * 1024)).text);
@@ -210,7 +270,7 @@ const server = createServer(async (req, res) => {
             console.warn(`Failed to load screenshot-cache.json: ${error?.code || error?.name || 'Error'}: ${error?.message || error}`);
           }
         }
-        health.screenshots = { ready: current.data.feeds.top.filter(item => captures[String(item.id)]?.captured_at && captures[String(item.id)]?.url === item.url).length, total: current.data.feeds.top.length };
+        const health = status(current, captures);
         const body = pathname === '/stories.json'
           ? current.data.feeds.top.slice(0, 100).filter(item => Number.isSafeInteger(item.id) && item.id > 0).map(item => story(item, captures))
           : health;

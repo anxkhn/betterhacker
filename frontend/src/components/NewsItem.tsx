@@ -34,7 +34,10 @@ function NewsItemComponent({
 }: NewsItemProps) {
   const shotUrl = item.shot ? `${R2_BUCKET_URL}/${item.shot}` : null;
   const [failedShotUrl, setFailedShotUrl] = useState<string | null>(null);
+  const [loadedShotUrl, setLoadedShotUrl] = useState<string | null>(null);
   const thumbFailed = shotUrl !== null && failedShotUrl === shotUrl;
+  const thumbLoaded = shotUrl !== null && loadedShotUrl === shotUrl;
+  const isAboveFold = rank <= 3;
 
   const url = item.url || `https://news.ycombinator.com/item?id=${item.id}`;
   const domain = item.domain || 'news.ycombinator.com';
@@ -132,6 +135,7 @@ function NewsItemComponent({
           <button
             type="button"
             className={styles.inlinePreview}
+            data-loaded={thumbLoaded || undefined}
             aria-label={`Show page preview: ${item.title}`}
             onClick={handleOpenPreview}
           >
@@ -140,9 +144,12 @@ function NewsItemComponent({
               alt=""
               width={640}
               height={360}
-              loading="lazy"
+              loading={isAboveFold ? 'eager' : 'lazy'}
+              fetchPriority={isAboveFold ? 'high' : undefined}
               decoding="async"
+              data-loaded={thumbLoaded || undefined}
               className={styles.inlinePreviewImg}
+              onLoad={() => setLoadedShotUrl(shotUrl)}
               onError={() => setFailedShotUrl(shotUrl)}
             />
           </button>
@@ -153,6 +160,7 @@ function NewsItemComponent({
         <button
           type="button"
           className={styles.compactThumb}
+          data-loaded={thumbLoaded || undefined}
           aria-label={`Show page preview: ${item.title}`}
           onClick={handleOpenPreview}
         >
@@ -161,9 +169,12 @@ function NewsItemComponent({
             alt=""
             width={96}
             height={54}
-            loading="lazy"
+            loading={isAboveFold ? 'eager' : 'lazy'}
+            fetchPriority={isAboveFold ? 'high' : undefined}
             decoding="async"
+            data-loaded={thumbLoaded || undefined}
             className={styles.compactThumbImg}
+            onLoad={() => setLoadedShotUrl(shotUrl)}
             onError={() => setFailedShotUrl(shotUrl)}
           />
         </button>
