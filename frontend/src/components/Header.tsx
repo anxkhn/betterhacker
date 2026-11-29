@@ -4,7 +4,6 @@ import { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
-  Terminal,
   Search,
   X,
   Image as ImageIcon,
@@ -20,18 +19,19 @@ import { useSettings, updateSetting, type MobileViewMode } from '@/lib/settings'
 export type { MobileViewMode } from '@/lib/settings';
 
 const NAV = [
-  { label: 'new', href: 'https://news.ycombinator.com/newest' },
-  { label: 'past', href: 'https://news.ycombinator.com/front' },
-  { label: 'comments', href: 'https://news.ycombinator.com/newcomments' },
-  { label: 'ask', href: 'https://news.ycombinator.com/ask' },
-  { label: 'show', href: 'https://news.ycombinator.com/show' },
-  { label: 'jobs', href: 'https://news.ycombinator.com/jobs' },
-  { label: 'submit', href: 'https://news.ycombinator.com/submit' },
-];
+  { label: 'new', href: '/new' },
+  { label: 'best', href: '/best' },
+  { label: 'ask', href: '/ask' },
+  { label: 'show', href: '/show' },
+  { label: 'jobs', href: '/jobs' },
+] as const;
+
+const MOBILE_NAV = [{ label: 'top', href: '/' }, ...NAV] as const;
 
 export default function Header() {
   const pathname = usePathname();
-  const isSettingsPage = (pathname ?? '').replace(/\/$/, '') === '/settings';
+  const normalizedPath = (pathname ?? '').replace(/\/$/, '') || '/';
+  const isSettingsPage = normalizedPath === '/settings';
 
   const [searchOpen, setSearchOpen] = useState(false);
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
@@ -65,21 +65,24 @@ export default function Header() {
         </Link>
 
         <nav className={styles.nav} aria-label="Hacker News sections">
-          {NAV.map(({ label, href }) => (
-            <a
-              key={label}
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={styles.navLink}
-              onClick={() => {
-                clarityTag('nav_section', label);
-                clarityEvent('nav_section_click');
-              }}
-            >
-              {label}
-            </a>
-          ))}
+          {NAV.map(({ label, href }) => {
+            const isActive = normalizedPath === href;
+            return (
+              <Link
+                key={label}
+                href={href}
+                className={styles.navLink}
+                aria-current={isActive ? 'page' : undefined}
+                data-active={isActive ? 'true' : undefined}
+                onClick={() => {
+                  clarityTag('nav_section', label);
+                  clarityEvent('nav_section_click');
+                }}
+              >
+                {label}
+              </Link>
+            );
+          })}
         </nav>
 
         <div className={styles.actions}>
@@ -177,19 +180,32 @@ export default function Header() {
               <Settings size={17} aria-hidden="true" />
             </Link>
           )}
-
-          <a
-            className={styles.loginBtn}
-            href="https://news.ycombinator.com/login"
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={() => clarityEvent('login_click')}
-          >
-            <Terminal size={14} aria-hidden="true" />
-            <span>Login</span>
-          </a>
         </div>
       </div>
+
+      {!isSettingsPage && (
+        <nav className={styles.mobileNav} aria-label="Hacker News sections">
+          {MOBILE_NAV.map(({ label, href }) => {
+            const isActive = normalizedPath === href;
+            return (
+              <Link
+                key={label}
+                href={href}
+                className={styles.mobileNavLink}
+                aria-current={isActive ? 'page' : undefined}
+                data-active={isActive ? 'true' : undefined}
+                onClick={() => {
+                  setSearchOpen(false);
+                  clarityTag('nav_section', label);
+                  clarityEvent('nav_section_click');
+                }}
+              >
+                {label}
+              </Link>
+            );
+          })}
+        </nav>
+      )}
 
       {searchOpen && (
         <div id="mobile-search-bar" className={styles.mobileSearchDrawer}>
