@@ -139,8 +139,21 @@
 }
 
 @media (pointer: coarse) {
+  .search {
+    height: 44px;
+  }
+
   .searchInput {
     font-size: 16px;
+  }
+
+  .settingsBtn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .loginBtn {
+    height: 44px;
   }
 }
 
@@ -233,6 +246,10 @@
 
   .settingsBtn {
     width: 44px;
+    height: 44px;
+  }
+
+  .loginBtn {
     height: 44px;
   }
 

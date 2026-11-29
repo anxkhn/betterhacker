@@ -208,7 +208,7 @@ export default function SettingsView() {
                       style={{
                         width: MAX_STAGE_WIDTH,
                         height: MAX_STAGE_HEIGHT,
-                        transform: `scale(${dims.width / MAX_STAGE_WIDTH})`,
+                        transform: `scale(${(dims.width - 2) / MAX_STAGE_WIDTH})`,
                       }}
                     >
                       <div className={styles.mockupBrowser}>
