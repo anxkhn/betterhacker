@@ -3,82 +3,66 @@
 import { useEffect, useRef } from 'react';
 import { R2_BUCKET_URL } from '@/config';
 
-const CONCURRENCY = 4;
+const requestedUrls = new Set<string>();
+
+function hasHoverPointer(): boolean {
+    return (
+        typeof window !== 'undefined' &&
+        window.matchMedia('(hover: hover) and (pointer: fine)').matches
+    );
+}
 
 /**
- * Prefetches screenshots to warm the browser cache for the hover previews.
+ * Sequentially prefetches screenshots one after another (waterfall order) to
+ * warm the browser cache ahead of the user's scroll position.
  *
- * Takes R2 object keys (from each story's `shot` field), not story ids.
- * Screenshots are content-addressed by a hash of the normalized URL, so the
- * path cannot be derived from the story id.
- *
- * No-ops on devices without a real hover capability, which can never surface
- * the preview these images exist for.
+ * No-ops on devices without a real hover capability.
  */
 export function usePrefetchImages(
     shotKeys: string[],
-    count: number = 50
+    count: number = 100
 ): void {
     const prefetchedRef = useRef<Set<string>>(new Set());
 
     useEffect(() => {
         if (shotKeys.length === 0) return;
-        if (typeof window === 'undefined') return;
-        if (!window.matchMedia('(hover: hover)').matches) return;
+        if (!hasHoverPointer()) return;
 
         const keysToFetch = shotKeys.slice(0, count);
         let cancelled = false;
 
-        function loadOne(key: string): Promise<void> {
-            return new Promise<void>((resolve, reject) => {
+        function loadOne(url: string): Promise<void> {
+            return new Promise<void>((resolve) => {
                 const img = new Image();
-                // Speculative: must never contend with the page's own requests.
                 img.fetchPriority = 'low';
                 img.decoding = 'async';
                 img.onload = () => resolve();
-                img.onerror = () => reject();
-                img.src = `${R2_BUCKET_URL}/${key}`;
+                img.onerror = () => resolve();
+                img.src = url;
             });
         }
 
-        // Small fixed pool: enough parallelism to fill the pipe, not so much
-        // that it competes with the page's own requests.
-        async function worker(queue: string[]) {
-            for (;;) {
+        async function runWaterfall() {
+            for (const key of keysToFetch) {
                 if (cancelled) return;
-                const key = queue.shift();
-                if (key === undefined) return;
-                if (prefetchedRef.current.has(key)) continue;
+                const url = `${R2_BUCKET_URL}/${key}`;
+                if (prefetchedRef.current.has(key) || requestedUrls.has(url)) continue;
 
-                try {
-                    await loadOne(key);
-                    prefetchedRef.current.add(key);
-                } catch {
-                    // Image failed to load, continue to next
-                }
+                requestedUrls.add(url);
+                await loadOne(url);
+                prefetchedRef.current.add(key);
             }
         }
 
-        const queue = [...keysToFetch];
-        const start = () => {
-            if (cancelled) return;
-            Promise.all(
-                Array.from({ length: Math.min(CONCURRENCY, queue.length) }, () =>
-                    worker(queue)
-                )
-            );
-        };
-
-        // Wait for an idle moment so these do not compete with first paint.
-        const hasIdle = typeof window.requestIdleCallback === 'function';
-        const handle = hasIdle
-            ? window.requestIdleCallback(start, { timeout: 2000 })
-            : window.setTimeout(start, 1200);
+        const timer = window.setTimeout(() => {
+            if (!cancelled) {
+                void runWaterfall();
+            }
+        }, 250);
 
         return () => {
             cancelled = true;
-            if (hasIdle) window.cancelIdleCallback(handle);
-            else window.clearTimeout(handle);
+            window.clearTimeout(timer);
         };
     }, [shotKeys, count]);
 }
@@ -87,6 +71,13 @@ export function usePrefetchImages(
  * Preload a single screenshot (for IntersectionObserver triggers).
  */
 export function preloadImage(shotKey: string): void {
+    if (!shotKey || !hasHoverPointer()) return;
+    const url = `${R2_BUCKET_URL}/${shotKey}`;
+    if (requestedUrls.has(url)) return;
+    requestedUrls.add(url);
+
     const img = new Image();
-    img.src = `${R2_BUCKET_URL}/${shotKey}`;
+    img.decoding = 'async';
+    img.fetchPriority = 'low';
+    img.src = url;
 }

@@ -22,8 +22,8 @@ try {
     child.once('error', reject);
     child.once('exit', () => reject(new Error(`Server exited before ready: ${errors}`)));
   });
-  const get = (url, method = 'GET') => new Promise((resolve, reject) => {
-    const req = request(base, { method, path: url }, res => {
+  const get = (url, method = 'GET', headers = {}) => new Promise((resolve, reject) => {
+    const req = request(base, { method, path: url, headers }, res => {
       const chunks = [];
       res.on('data', chunk => chunks.push(chunk));
       res.on('end', () => resolve({ code: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
@@ -34,6 +34,12 @@ try {
   const home = await get('/');
   assert.equal(home.code, 200);
   assert.equal(home.headers['cache-control'], 'no-cache');
+  assert.ok(home.headers.etag);
+  const home304 = await get('/', 'GET', { 'If-None-Match': home.headers.etag });
+  assert.equal(home304.code, 304);
+  assert.equal(home304.body.length, 0);
+  assert.equal(home304.headers.etag, home.headers.etag);
+  assert.equal(home304.headers['cache-control'], 'no-cache');
   assert.equal(home.headers['x-content-type-options'], 'nosniff');
   assert.equal(home.headers['x-frame-options'], 'DENY');
   assert.equal(home.headers['referrer-policy'], 'no-referrer');
@@ -71,6 +77,16 @@ try {
     const preview = await get(`/previews/${captured.shot}`);
     assert.equal(preview.code, 200);
     assert.equal(preview.headers['content-type'], 'image/webp');
+    assert.equal(preview.headers['cache-control'], 'public, max-age=86400');
+    assert.ok(preview.headers.etag);
+    const preview304 = await get(`/previews/${captured.shot}`, 'GET', { 'If-None-Match': preview.headers.etag });
+    assert.equal(preview304.code, 304);
+    assert.equal(preview304.body.length, 0);
+    assert.equal(preview304.headers.etag, preview.headers.etag);
+    assert.equal(preview304.headers['cache-control'], 'public, max-age=86400');
+    const unversioned = await get(`/previews/${captured.shot.split('?')[0]}`);
+    assert.equal(unversioned.code, 200);
+    assert.equal(unversioned.headers['cache-control'], 'no-cache');
   }
   assert.equal((await get(`/previews/${items[0].id}.webp`)).code, 404);
   for (const route of ['/healthz', '/api/status']) {

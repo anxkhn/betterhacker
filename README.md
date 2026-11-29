@@ -1,6 +1,11 @@
 # BetterHacker
 
-A Hacker News frontend with automatic screenshot previews, running at **$0/month**.
+Infinite scroll for HN doomscrolling, with instant previews, running at **$0/month**.
+
+The frontend preloads 500 Hacker News stories in memory so scrolling never stalls,
+and pairs each link with a rendered page preview. Direct PDF links render as page
+previews too, and pages blocked by Cloudflare challenges or X.com fall back to
+clean metadata cards instead of broken error screens.
 
 The interesting part is the renderer. Screenshots are the only expensive thing
 here, so the work is split between a free local renderer and a metered cloud
@@ -44,7 +49,7 @@ backstop, with a shared job queue deciding which one gets each URL.
 
 A job sits in the queue as `pending`. The local agent long-polls and claims it
 within a second or two, renders it for free, and uploads. If no agent is online,
-the job goes unclaimed; after `BACKSTOP_DELAY_SEC` (default 180s) the Worker
+the job goes unclaimed; after `BACKSTOP_DELAY_SEC` (default 60s) the Worker
 renders it itself using Browser Run.
 
 | | Local agent | Browser Run backstop |
@@ -227,7 +232,7 @@ npx wrangler d1 execute betterhacker --remote \
 
 `BACKSTOP_DELAY_SEC` in `wrangler.jsonc` is the dial. Raise it to lean harder on
 the free local renderer and spend less Cloudflare browser time; lower it to keep
-the site fresher while your machine is asleep. At the default 180s, an agent that
+the site fresher while your machine is asleep. At the default 60s, an agent that
 is online essentially always wins the race.
 
 ## Troubleshooting
@@ -281,7 +286,7 @@ configured; the current quick-tunnel URL is temporary.
 
 All routes accept GET and HEAD only:
 
-- `/stories.json` returns up to 40 stories from `current.json`'s `feeds.top` in
+- `/stories.json` returns up to 100 stories from `current.json`'s `feeds.top` in
   snapshot order. Fields are `id`, `title`, `points`, `user`, `time`, `time_ago`,
   `comments_count`, `type`, `url`, `domain`, and `shot`. `score`, `by`, and
   `descendants` map to `points`, `user`, and `comments_count`. `type` is `story`,

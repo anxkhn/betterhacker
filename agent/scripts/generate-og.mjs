@@ -23,8 +23,8 @@ const html = `<!doctype html><html><head><meta charset="utf-8">
   .tag{font-size:26px;color:#ff6600;margin-top:52px}
 </style></head><body>
   <div class="row"><div class="bar"></div><h1>BetterHacker</h1></div>
-  <p>A fast, dark Hacker News reader with screenshot previews of every linked page.</p>
-  <div class="tag">news.ycombinator.com, rendered</div>
+  <p>Infinite-scroll Hacker News reader with instant page previews and 500 stories preloaded for fast doomscrolling.</p>
+  <div class="tag">Infinite scroll for HN doomscrolling, with instant previews</div>
 </body></html>`;
 
 const browser = await chromium.launch({ channel: 'chrome' });

@@ -36,7 +36,13 @@ export default function Footer() {
           rel="noopener noreferrer"
         >
           <label className={styles.label} htmlFor="footer-search">Search:</label>
-          <input id="footer-search" name="q" type="search" className={styles.input} />
+          <input
+            id="footer-search"
+            name="q"
+            type="search"
+            enterKeyHint="search"
+            className={styles.input}
+          />
         </form>
       </div>
     </footer>

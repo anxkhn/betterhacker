@@ -1,14 +1,14 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo, useRef } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import styles from "./page.module.css";
 import { HNItem, getTopStoryIds, getItem, getStoriesFromIds } from "@/hn-api";
 import { R2_STORIES_JSON_URL } from "@/config";
-import { usePrefetchImages } from "@/hooks/usePrefetchImages";
 import StoryList from "@/components/StoryList";
 
-const FALLBACK_COUNT = 100;
 const BATCH_SIZE = 30;
+const WAVE_SIZE = 25;
+const PRELOAD_DELAY_MS = 120;
 
 function dedupeById(stories: HNItem[]): HNItem[] {
   const seen = new Set<number>();
@@ -29,6 +29,8 @@ export default function Home() {
   // ranking, so ids already covered by it are removed up front instead of
   // being skipped by offset.
   const [remainingIds, setRemainingIds] = useState<number[]>([]);
+  const [preloadTotal, setPreloadTotal] = useState(0);
+  const [preloading, setPreloading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,16 +44,7 @@ export default function Home() {
   const apiStoriesRef = useRef<HNItem[]>([]);
   const loadedIdsRef = useRef<Set<number>>(new Set());
   const remainingIdsRef = useRef<number[]>([]);
-
-  // Prefetch the first 50 screenshots. Images are content-addressed by URL
-  // hash, so we prefetch the keys the Worker published rather than deriving
-  // paths from story ids. Memoized to keep the array reference stable,
-  // otherwise the prefetch effect restarts on every render.
-  const shotKeys = useMemo(
-    () => r2Stories.map(s => s.shot).filter((k): k is string => !!k),
-    [r2Stories]
-  );
-  usePrefetchImages(shotKeys, 50);
+  const generationRef = useRef(0);
 
   // Initial load from R2 (with fallback to HN API)
   useEffect(() => {
@@ -90,12 +83,12 @@ export default function Home() {
         console.error('Failed to load story IDs:', idsResult.reason);
       }
 
-      // Fallback to the HN API if R2 failed or returned empty. The ranking was
-      // already fetched above, so hydrate straight from it instead of calling
-      // getTopStories, which would request topstories.json a second time.
+      // Fallback to the HN API if R2 failed or returned empty. Only await the
+      // first batch so initial paint stays fast; the background preloader
+      // hydrates the remaining ranking afterwards.
       if (stories.length === 0 && ids.length > 0) {
         try {
-          stories = await getStoriesFromIds(ids.slice(0, FALLBACK_COUNT));
+          stories = await getStoriesFromIds(ids.slice(0, BATCH_SIZE));
         } catch (err) {
           apiFailed = true;
           console.error('Failed to load stories from HN API:', err);
@@ -114,6 +107,8 @@ export default function Home() {
       setR2Stories(uniqueStories);
       setApiStories([]);
       setRemainingIds(pending);
+      setPreloadTotal(ids.length > 0 ? ids.length : uniqueStories.length);
+      setPreloading(pending.length > 0);
       if (uniqueStories.length === 0 && r2Failed && apiFailed) {
         setError('Could not reach the story feed or the Hacker News API.');
       }
@@ -127,6 +122,112 @@ export default function Home() {
     };
   }, [reloadKey]);
 
+  // Background preloader: after initial paint settles, drain all remaining IDs
+  // from topstories.json into memory in bounded waves so infinite scrolling
+  // reveals stories instantaneously.
+  useEffect(() => {
+    if (loading || remainingIdsRef.current.length === 0) return;
+
+    let cancelled = false;
+    const controller = new AbortController();
+    const gen = generationRef.current;
+
+    async function preloadRemaining() {
+      const retryIds: number[] = [];
+
+      try {
+        while (
+          !cancelled &&
+          generationRef.current === gen &&
+          remainingIdsRef.current.length > 0
+        ) {
+          const waveIds = remainingIdsRef.current.slice(0, WAVE_SIZE);
+          const rest = remainingIdsRef.current.slice(waveIds.length);
+          remainingIdsRef.current = rest;
+          setRemainingIds(rest);
+
+          const results = await Promise.allSettled(
+            waveIds.map(id => getItem(id, controller.signal))
+          );
+          if (cancelled || generationRef.current !== gen) return;
+
+          const fresh: HNItem[] = [];
+          for (let i = 0; i < results.length; i++) {
+            const result = results[i];
+            if (result.status === 'fulfilled') {
+              const item = result.value;
+              if (item !== null && !loadedIdsRef.current.has(item.id)) {
+                loadedIdsRef.current.add(item.id);
+                fresh.push(item);
+              }
+            } else if (!controller.signal.aborted) {
+              const failedId = waveIds[i];
+              if (!loadedIdsRef.current.has(failedId)) {
+                retryIds.push(failedId);
+              }
+            }
+          }
+
+          if (fresh.length > 0) {
+            const next = [...apiStoriesRef.current, ...fresh];
+            apiStoriesRef.current = next;
+            setApiStories(next);
+          }
+        }
+
+        // Single retry pass for transient failures (no infinite retry loop).
+        const pendingRetries = retryIds.filter(
+          id => !loadedIdsRef.current.has(id)
+        );
+        for (let offset = 0; offset < pendingRetries.length; offset += WAVE_SIZE) {
+          if (cancelled || generationRef.current !== gen) return;
+          const waveIds = pendingRetries
+            .slice(offset, offset + WAVE_SIZE)
+            .filter(id => !loadedIdsRef.current.has(id));
+          if (waveIds.length === 0) continue;
+
+          const results = await Promise.allSettled(
+            waveIds.map(id => getItem(id, controller.signal))
+          );
+          if (cancelled || generationRef.current !== gen) return;
+
+          const fresh: HNItem[] = [];
+          for (const result of results) {
+            if (result.status === 'fulfilled') {
+              const item = result.value;
+              if (item !== null && !loadedIdsRef.current.has(item.id)) {
+                loadedIdsRef.current.add(item.id);
+                fresh.push(item);
+              }
+            }
+          }
+
+          if (fresh.length > 0) {
+            const next = [...apiStoriesRef.current, ...fresh];
+            apiStoriesRef.current = next;
+            setApiStories(next);
+          }
+        }
+      } finally {
+        if (!cancelled && generationRef.current === gen) {
+          setPreloading(false);
+        }
+      }
+    }
+
+    const timerId = window.setTimeout(() => {
+      if (!cancelled && generationRef.current === gen) {
+        void preloadRemaining();
+      }
+    }, PRELOAD_DELAY_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+      controller.abort();
+    };
+  }, [loading, reloadKey]);
+
   // Load more stories from the HN API. Referentially stable by design; all
   // mutable inputs are read from refs.
   const loadMoreFromApi = useCallback(async () => {
@@ -135,8 +236,11 @@ export default function Home() {
     const nextIds = remainingIdsRef.current.slice(0, BATCH_SIZE);
     if (nextIds.length === 0) return;
 
-    // Consume the batch up front. Ids that resolve to a dead, deleted or
-    // non-story item never come back, and must not be retried forever.
+    const gen = generationRef.current;
+
+    // Remove the batch up front so concurrent triggers cannot re-request it.
+    // Transient fetch errors are put back so they remain recoverable, while
+    // deleted, dead or non-story items stay consumed.
     const rest = remainingIdsRef.current.slice(nextIds.length);
     remainingIdsRef.current = rest;
     loadingMoreRef.current = true;
@@ -144,8 +248,31 @@ export default function Home() {
     setLoadingMore(true);
 
     try {
-      const results = await Promise.all(nextIds.map(id => getItem(id)));
-      const validItems = results.filter((item): item is HNItem => item !== null);
+      const results = await Promise.allSettled(nextIds.map(id => getItem(id)));
+      if (generationRef.current !== gen) return;
+
+      const validItems: HNItem[] = [];
+      const failedIds: number[] = [];
+
+      for (let i = 0; i < results.length; i++) {
+        const result = results[i];
+        if (result.status === 'fulfilled') {
+          if (result.value !== null) validItems.push(result.value);
+        } else {
+          console.error(`Error fetching item ${nextIds[i]}:`, result.reason);
+          failedIds.push(nextIds[i]);
+        }
+      }
+
+      if (failedIds.length > 0) {
+        const recoverable = failedIds.filter(id => !loadedIdsRef.current.has(id));
+        if (recoverable.length > 0) {
+          const restored = [...recoverable, ...remainingIdsRef.current];
+          remainingIdsRef.current = restored;
+          setRemainingIds(restored);
+        }
+      }
+
       const fresh = validItems.filter(item => !loadedIdsRef.current.has(item.id));
       for (const item of fresh) loadedIdsRef.current.add(item.id);
 
@@ -155,14 +282,27 @@ export default function Home() {
         setApiStories(next);
       }
     } catch (err) {
+      if (generationRef.current !== gen) return;
       console.error('Failed to load more stories:', err);
+      const recoverable = nextIds.filter(id => !loadedIdsRef.current.has(id));
+      if (recoverable.length > 0) {
+        const restored = [...recoverable, ...remainingIdsRef.current];
+        remainingIdsRef.current = restored;
+        setRemainingIds(restored);
+      }
     } finally {
-      loadingMoreRef.current = false;
-      setLoadingMore(false);
+      if (generationRef.current === gen) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
     }
   }, []);
 
   const handleRetry = useCallback(() => {
+    generationRef.current += 1;
+    loadingMoreRef.current = false;
+    setLoadingMore(false);
+    setPreloading(false);
     setReloadKey(key => key + 1);
   }, []);
 
@@ -181,15 +321,47 @@ export default function Home() {
         const fresh = await res.json();
         if (cancelled || !Array.isArray(fresh) || fresh.length === 0) return;
 
-        setR2Stories(prev => {
-          let changed = prev.length !== fresh.length;
-          for (const [index, story] of (fresh as HNItem[]).entries()) {
-            const old = prev[index];
-            if (!old || old.id !== story.id || old.shot !== story.shot ||
-                old.points !== story.points || old.comments_count !== story.comments_count ||
-                old.title !== story.title || old.time_ago !== story.time_ago) changed = true;
+        const uniqueFresh = dedupeById(fresh as HNItem[]);
+        if (uniqueFresh.length === 0) return;
+
+        let hasNewIds = false;
+        for (const story of uniqueFresh) {
+          if (!loadedIdsRef.current.has(story.id)) {
+            loadedIdsRef.current.add(story.id);
+            hasNewIds = true;
           }
-          return changed ? dedupeById(fresh as HNItem[]) : prev;
+        }
+        if (hasNewIds) {
+          const filteredRemaining = remainingIdsRef.current.filter(
+            storyId => !loadedIdsRef.current.has(storyId)
+          );
+          if (filteredRemaining.length !== remainingIdsRef.current.length) {
+            remainingIdsRef.current = filteredRemaining;
+            setRemainingIds(filteredRemaining);
+          }
+        }
+
+        const freshIds = new Set(uniqueFresh.map(story => story.id));
+        const filteredApi = apiStoriesRef.current.filter(story => !freshIds.has(story.id));
+        if (filteredApi.length !== apiStoriesRef.current.length) {
+          apiStoriesRef.current = filteredApi;
+          setApiStories(filteredApi);
+        }
+
+        setR2Stories(prev => {
+          let changed = prev.length !== uniqueFresh.length;
+          if (!changed) {
+            for (const [index, story] of uniqueFresh.entries()) {
+              const old = prev[index];
+              if (!old || old.id !== story.id || old.shot !== story.shot ||
+                  old.points !== story.points || old.comments_count !== story.comments_count ||
+                  old.title !== story.title || old.time_ago !== story.time_ago) {
+                changed = true;
+                break;
+              }
+            }
+          }
+          return changed ? uniqueFresh : prev;
         });
       } catch {
         // Transient; the next tick will retry.
@@ -246,6 +418,8 @@ export default function Home() {
         onLoadMore={loadMoreFromApi}
         loadingMore={loadingMore}
         hasMore={remainingIds.length > 0}
+        totalAvailable={preloadTotal}
+        preloading={preloading}
       />
     </div>
   );

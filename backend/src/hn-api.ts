@@ -76,7 +76,7 @@ export async function getStories(ids: number[]): Promise<HNStory[]> {
 }
 
 function timeAgo(time: number): string {
-  const between = Date.now() / 1000 - Number(time);
+  const between = Math.max(0, Date.now() / 1000 - Number(time));
   if (between < 3600) {
     const mins = Math.floor(between / 60);
     return `${mins} minute${mins === 1 ? '' : 's'} ago`;
@@ -89,21 +89,27 @@ function timeAgo(time: number): string {
   return `${days} day${days === 1 ? '' : 's'} ago`;
 }
 
-function getDomain(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, '');
-  } catch {
-    return 'unknown';
+function safeHttpUrl(raw: string | undefined, fallback: string): URL {
+  if (raw) {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed;
+      }
+    } catch {
+      /* invalid url, fall back to HN item */
+    }
   }
+  return new URL(fallback);
 }
 
 export function toFrontendStory(story: HNStory): Omit<FrontendStory, 'shot'> {
-  const url = story.url || `https://news.ycombinator.com/item?id=${story.id}`;
+  const parsed = safeHttpUrl(story.url, `https://news.ycombinator.com/item?id=${story.id}`);
   return {
     id: story.id,
     title: story.title,
-    url,
-    domain: story.url ? getDomain(story.url) : 'news.ycombinator.com',
+    url: parsed.href,
+    domain: parsed.hostname.replace(/^www\./, ''),
     points: story.score ?? 0,
     user: story.by,
     time: story.time,

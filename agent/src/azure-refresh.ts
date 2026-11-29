@@ -1,9 +1,22 @@
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DEFAULT_RENDER, RENDERER_VERSION, Renderer, classifyCaptureFailure, type CaptureErrorCode } from './render.ts';
+import { extractDomain, type StoryHint } from './fallback-card.ts';
 import { publicTarget, startPublicProxy } from './public-proxy.ts';
 
-interface Story { id: number; url?: string; rank?: number }
+interface Story {
+  id: number;
+  url?: string;
+  rank?: number;
+  title?: string;
+  score?: number;
+  points?: number;
+  by?: string;
+  user?: string;
+  descendants?: number;
+  comments?: number;
+  domain?: string;
+}
 interface Capture {
   url: string;
   captured_at?: string;
@@ -19,7 +32,7 @@ interface Capture {
 const data = process.env.BETTERHACKER_DATA ?? '/home/hermes/betterhacker.news/data';
 const cachePath = join(data, 'screenshot-cache.json');
 const shots = join(data, 'screenshots');
-const snapshot = JSON.parse(await readFile(join(data, 'current.json'), 'utf8')) as { feeds: { top: Story[] } };
+const snapshot = JSON.parse(await readFile(join(data, 'current.json'), 'utf8')) as { feeds: Record<string, Story[] | undefined> & { top: Story[] } };
 let cache: Record<string, Capture> = {};
 try { cache = JSON.parse(await readFile(cachePath, 'utf8')); }
 catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
@@ -31,6 +44,35 @@ const atomicWrite = async (path: string, contents: string | Buffer) => {
 };
 
 const now = Date.now();
+const PRUNE_AGE_MS = 7 * 86_400_000;
+const currentIds = new Set<string>();
+for (const feed of Object.values(snapshot.feeds ?? {})) {
+  if (!Array.isArray(feed)) continue;
+  for (const story of feed) {
+    if (Number.isSafeInteger(story?.id) && story.id > 0) currentIds.add(String(story.id));
+  }
+}
+let pruned = false;
+for (const [id, entry] of Object.entries(cache)) {
+  if (currentIds.has(id)) continue;
+  const lastTouch = Math.max(Date.parse(entry?.captured_at ?? '') || 0, Date.parse(entry?.attempted_at ?? '') || 0);
+  if (now - lastTouch > PRUNE_AGE_MS) {
+    delete cache[id];
+    await unlink(join(shots, `${id}.webp`)).catch(() => undefined);
+    pruned = true;
+  }
+}
+for (const name of await readdir(shots)) {
+  const match = /^(\d+)\.webp$/.exec(name);
+  if (!match) continue;
+  const id = match[1];
+  if (currentIds.has(id) || cache[id]) continue;
+  const filePath = join(shots, name);
+  const info = await stat(filePath).catch(() => undefined);
+  if (info?.isFile() && now - info.mtimeMs > PRUNE_AGE_MS) {
+    await unlink(filePath).catch(() => undefined);
+  }
+}
 const pending: Story[] = [];
 const seen = new Set<number>();
 for (const story of [...snapshot.feeds.top].sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity))) {
@@ -54,7 +96,7 @@ const renderer = new Renderer({ ...DEFAULT_RENDER,
   channel: process.env.BETTERHACKER_CHROMIUM_CHANNEL,
   executablePath: process.env.BETTERHACKER_CHROMIUM_PATH,
   proxy: { server: proxy.server, bypass: '<-loopback>' },
-  publicOnly: true, captureTimeoutMs: 16_000, rejectBotWalls: true,
+  publicOnly: true, captureTimeoutMs: 16_000, rejectBotWalls: true, requireBlocker: true,
 });
 let stopping = false;
 const stop = () => { stopping = true; void renderer.close(); };
@@ -66,10 +108,15 @@ let cursor = 0;
 const batch = pending.slice(0, batchSize);
 let publication = Promise.resolve();
 function publish(): Promise<void> {
-  publication = publication.then(() => atomicWrite(cachePath, JSON.stringify(cache) + '\n'));
+  publication = publication
+    .then(() => atomicWrite(cachePath, JSON.stringify(cache) + '\n'))
+    .catch((error) => {
+      console.error(`cache write failed: ${error}`);
+    });
   return publication;
 }
 try {
+  if (pruned) await publish();
   await Promise.all(Array.from({ length: 4 }, async () => {
     while (!stopping && cursor < batch.length) {
       const story = batch[cursor++];
@@ -79,13 +126,22 @@ try {
       let entry: Capture;
       try {
         publicTarget(url);
-        const image = await renderer.render(url);
+        const hint: StoryHint = {
+          url,
+          domain: story.domain ?? extractDomain(url),
+          title: story.title,
+          points: story.score ?? story.points,
+          user: story.by ?? story.user,
+          comments: story.descendants ?? story.comments,
+        };
+        const image = await renderer.render(url, hint);
         if (stopping) break;
         await atomicWrite(join(shots, `${story.id}.webp`), image);
         entry = { url, captured_at: new Date().toISOString(), attempted_at, status: 'success', failures: 0,
           renderer_version: RENDERER_VERSION };
         console.log(`captured ${story.id} ${url}`);
       } catch (error) {
+        if (stopping) break;
         const failures = (previous?.failures ?? 0) + 1;
         entry = { url, captured_at: previous?.captured_at, attempted_at, status: 'failed', failures,
           retry_at: new Date(Date.now() + Math.min(86_400_000, 300_000 * 2 ** Math.min(failures - 1, 9))).toISOString(),

@@ -3,6 +3,8 @@
   width: 100%;
   max-width: 1280px;
   margin: 0 auto;
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
 }
 
 
@@ -13,7 +15,7 @@
   z-index: 100;
   padding: 0.75rem 1rem;
   background: var(--accent);
-  color: #000;
+  color: var(--ink-inverse);
   font-family: var(--font-mono);
   font-weight: 700;
 }

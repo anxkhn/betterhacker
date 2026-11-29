@@ -31,7 +31,13 @@ export function blocksHostname(hosts: Set<string>, hostname: string): boolean {
 
 let hostsPromise: Promise<Set<string>> | undefined;
 export function loadHosts(): Promise<Set<string>> {
-  return hostsPromise ??= readFile(HOSTS_PATH, 'utf8').then(parseHosts);
+  if (!hostsPromise) {
+    hostsPromise = readFile(HOSTS_PATH, 'utf8').then(parseHosts).catch((error) => {
+      hostsPromise = undefined;
+      throw error;
+    });
+  }
+  return hostsPromise;
 }
 
 interface RulesetDetail {
@@ -80,7 +86,9 @@ export async function setCaptureZoom(context: BrowserContext, page: Page): Promi
   await worker.evaluate(async (url) => {
     const chrome = (globalThis as any).chrome;
     const tabs = await chrome.tabs.query({});
-    const tab = tabs.find((tab: any) => tab.url === url);
+    const tab = tabs.find((tab: any) => tab.url === url) ??
+      tabs.find((tab: any) => tab.active && tab.url && !tab.url.startsWith('chrome-extension://')) ??
+      tabs.find((tab: any) => tab.url && !tab.url.startsWith('chrome-extension://'));
     if (!tab) throw new Error('Capture tab not found');
     await chrome.tabs.setZoomSettings(tab.id, { mode: 'automatic', scope: 'per-tab' });
     await chrome.tabs.setZoom(tab.id, 1.25);

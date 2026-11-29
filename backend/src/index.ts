@@ -22,7 +22,6 @@ import {
   pruneAgents,
   putStories,
   queueStats,
-  recentStories,
   reclaimExpiredLeases,
   staleJobs,
   touchAgent,
@@ -102,6 +101,34 @@ function authorized(request: Request, env: Env): boolean {
   return tokenMatches(token, env.AGENT_TOKEN);
 }
 
+const REFRESH_PER_TICK = 20;
+const AGENT_RETENTION_SEC = 7 * 86_400;
+const URL_KEY_RE = /^[0-9a-f]{20}$/;
+const MAX_SHOT_BYTES = 5 * 1024 * 1024;
+
+function isWebP(buf: ArrayBuffer): boolean {
+  if (buf.byteLength < 12) return false;
+  const b = new Uint8Array(buf, 0, 12);
+  return (
+    b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && // RIFF
+    b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50   // WEBP
+  );
+}
+
+async function getStorySeenAt(db: D1Database, ids: number[]): Promise<Map<number, number>> {
+  const seen = new Map<number, number>();
+  for (let i = 0; i < ids.length; i += 100) {
+    const part = ids.slice(i, i + 100);
+    const placeholders = part.map(() => '?').join(',');
+    const { results } = await db
+      .prepare(`SELECT story_id, seen_at FROM stories WHERE story_id IN (${placeholders})`)
+      .bind(...part)
+      .all<{ story_id: number; seen_at: number }>();
+    for (const row of results ?? []) seen.set(row.story_id, row.seen_at);
+  }
+  return seen;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Cron tick                                                                   */
 /* -------------------------------------------------------------------------- */
@@ -109,6 +136,7 @@ function authorized(request: Request, env: Env): boolean {
 export interface RunReport {
   scanned: number;
   newStories: number;
+  refreshed: number;
   enqueued: number;
   reclaimed: number;
   backstopped: number;
@@ -127,6 +155,7 @@ export async function runOnce(env: Env): Promise<RunReport> {
   const report: RunReport = {
     scanned: 0,
     newStories: 0,
+    refreshed: 0,
     enqueued: 0,
     reclaimed: 0,
     backstopped: 0,
@@ -145,17 +174,58 @@ export async function runOnce(env: Env): Promise<RunReport> {
 
   const known = await getKnownStories(env.DB, ids);
   const unknownIds = ids.filter((id) => !known.has(id)).slice(0, cfg.hnFetchBudget);
-  const fresh = unknownIds.length > 0 ? await getStories(unknownIds) : [];
-  report.newStories = fresh.length;
+  const refreshLimit = Math.min(
+    Math.max(0, cfg.hnFetchBudget - unknownIds.length),
+    REFRESH_PER_TICK
+  );
+
+  let refreshIds: number[] = [];
+  const knownIds = ids.filter((id) => known.has(id));
+  if (refreshLimit > 0 && knownIds.length > 0) {
+    const seenAt = await getStorySeenAt(env.DB, knownIds);
+    const rank = new Map(ids.map((id, i) => [id, i]));
+    refreshIds = [...knownIds]
+      .sort((a, b) => {
+        const diff = (seenAt.get(a) ?? 0) - (seenAt.get(b) ?? 0);
+        return diff !== 0 ? diff : (rank.get(a) ?? 0) - (rank.get(b) ?? 0);
+      })
+      .slice(0, refreshLimit);
+  }
+
+  const fetchIds = [...unknownIds, ...refreshIds];
+  const fetched = fetchIds.length > 0 ? await getStories(fetchIds) : [];
 
   const inserts: { storyId: number; urlKey: string | null; payload: unknown }[] = [];
   const pending = new Map<string, string>();
+  let metadataChanged = false;
 
-  for (const story of fresh) {
+  for (const story of fetched) {
     const normalized = story.url ? normalizeUrl(story.url) : null;
     const key = normalized ? await urlKey(normalized) : null;
-    if (normalized && key) pending.set(key, normalized);
-    inserts.push({ storyId: story.id, urlKey: key, payload: toFrontendStory(story) });
+    const next = toFrontendStory(story);
+    const prevRow = known.get(story.id);
+
+    if (!prevRow) {
+      report.newStories++;
+      if (normalized && key) pending.set(key, normalized);
+    } else {
+      report.refreshed++;
+      if (normalized && key && key !== prevRow.url_key) pending.set(key, normalized);
+      try {
+        const prev = JSON.parse(prevRow.payload) as Partial<FrontendStory>;
+        if (
+          prev.points !== next.points ||
+          prev.comments_count !== next.comments_count ||
+          prev.title !== next.title ||
+          prev.url !== next.url
+        ) {
+          metadataChanged = true;
+        }
+      } catch {
+        metadataChanged = true;
+      }
+    }
+    inserts.push({ storyId: story.id, urlKey: key, payload: next });
   }
   await putStories(env.DB, inserts);
 
@@ -183,11 +253,25 @@ export async function runOnce(env: Env): Promise<RunReport> {
 
   if (remaining > DEFAULT_CAPTURE.timeoutMs) {
     const stale = await staleJobs(env.DB, waitSec, cfg.backstopPerRun);
-    for (let i = 0; i < stale.length; i++) {
+    let attempted = 0;
+    for (const job of stale) {
       if (remaining <= DEFAULT_CAPTURE.timeoutMs) break;
-      if (i > 0) await sleep(cfg.paceMs);
 
-      const job = stale[i];
+      const now = nowSec();
+      const claimed = await env.DB.prepare(
+        `UPDATE shots
+            SET status = 'claimed', lease_until = ?, claimed_by = 'backstop'
+          WHERE url_key = ?
+            AND status IN ('pending', 'retry')
+            AND next_retry_at <= ?`
+      )
+        .bind(now + LEASE_SEC, job.urlKey, now)
+        .run();
+      if ((claimed.meta?.changes ?? 0) === 0) continue;
+
+      if (attempted > 0) await sleep(cfg.paceMs);
+      attempted++;
+
       const lastChance = job.attempts >= cfg.maxAttempts - 1;
       try {
         const result = await capture(env.BROWSER, job.url, DEFAULT_CAPTURE, lastChance);
@@ -204,12 +288,18 @@ export async function runOnce(env: Env): Promise<RunReport> {
         report.backstopped++;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        const status = await markFailed(env.DB, job.urlKey, message, cfg.maxAttempts);
+        // Never overwrite a job an agent already completed while we were rendering.
+        const current = await env.DB.prepare(`SELECT status FROM shots WHERE url_key = ?`)
+          .bind(job.urlKey)
+          .first<{ status: string }>();
+        if (current?.status !== 'ok') {
+          const status = await markFailed(env.DB, job.urlKey, message, cfg.maxAttempts);
+          if (status === 'dead') report.tombstoned++;
+        }
         // Charge an estimate so failures cannot silently overrun the budget.
         remaining -= DEFAULT_CAPTURE.timeoutMs;
         spentThisRun += DEFAULT_CAPTURE.timeoutMs;
         report.failed++;
-        if (status === 'dead') report.tombstoned++;
         console.error(`backstop failed ${job.url}: ${message}`);
       }
     }
@@ -221,8 +311,31 @@ export async function runOnce(env: Env): Promise<RunReport> {
   report.browserMsUsed = spentThisRun;
   report.browserMsRemaining = Math.max(0, remaining);
 
-  if (report.newStories > 0 || report.backstopped > 0) {
-    await publishStories(env, ids, cfg.storyDepth);
+  if (Math.floor(nowSec() / 60) % 60 === 0) {
+    await Promise.all([
+      pruneStories(env.DB, Math.max(cfg.storyDepth * 5, 500)),
+      pruneAgents(env.DB, AGENT_RETENTION_SEC),
+    ]);
+  }
+
+  let orderChanged = false;
+  if (report.newStories === 0 && report.backstopped === 0 && !metadataChanged) {
+    const existing = await env.SCREENSHOTS.get('stories.json');
+    if (!existing) {
+      orderChanged = true;
+    } else {
+      try {
+        const prev = (await existing.json()) as FrontendStory[];
+        orderChanged =
+          prev.length !== knownIds.length || prev.some((s, i) => s.id !== knownIds[i]);
+      } catch {
+        orderChanged = true;
+      }
+    }
+  }
+
+  if (report.newStories > 0 || report.backstopped > 0 || metadataChanged || orderChanged) {
+    await publishStories(env, ids);
   }
 
   return report;
@@ -232,15 +345,14 @@ export async function runOnce(env: Env): Promise<RunReport> {
  * Rebuild stories.json in front-page order, annotating each story with the R2
  * key of its screenshot so the frontend never has to derive keys itself.
  */
-async function publishStories(
-  env: Env,
-  orderedIds: number[],
-  depth: number
-): Promise<void> {
-  const rows = await recentStories(env.DB, Math.max(depth * 2, 150));
-  const byId = new Map(rows.map((r) => [r.story_id, r]));
+async function publishStories(env: Env, orderedIds: number[]): Promise<void> {
+  const byId = await getKnownStories(env.DB, orderedIds);
 
-  const keys = [...new Set(rows.map((r) => r.url_key).filter((k): k is string => !!k))];
+  const keys = [
+    ...new Set(
+      [...byId.values()].map((r) => r.url_key).filter((k): k is string => !!k)
+    ),
+  ];
   const shots = await getShots(env.DB, keys);
 
   const out: FrontendStory[] = [];
@@ -265,13 +377,13 @@ async function publishStories(
 }
 
 /**
- * Publish + prune. Called after agent completions so a fresh capture appears on
+ * Publish after agent completions so a fresh capture appears on
  * the site within one poll cycle.
  */
 async function republish(env: Env): Promise<void> {
   const cfg = tuning(env);
   const ids = (await getTopStoryIds()).slice(0, cfg.storyDepth);
-  await publishStories(env, ids, cfg.storyDepth);
+  await publishStories(env, ids);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -316,9 +428,21 @@ export default {
       // Body is the raw image; going straight to R2 keeps Worker CPU near zero.
       if (path === '/jobs/complete' && request.method === 'POST') {
         const key = url.searchParams.get('key');
-        if (!key) return new Response('missing key', { status: 400 });
+        if (!key || !URL_KEY_RE.test(key)) {
+          return new Response('invalid key', { status: 400 });
+        }
+        const contentLength = Number(request.headers.get('Content-Length'));
+        if (Number.isFinite(contentLength) && contentLength > MAX_SHOT_BYTES) {
+          return new Response('payload too large', { status: 413 });
+        }
         const body = await request.arrayBuffer();
         if (body.byteLength === 0) return new Response('empty body', { status: 400 });
+        if (body.byteLength > MAX_SHOT_BYTES) {
+          return new Response('payload too large', { status: 413 });
+        }
+        if (!isWebP(body)) {
+          return new Response('invalid webp', { status: 400 });
+        }
 
         await env.SCREENSHOTS.put(r2KeyFor(key), body, {
           httpMetadata: {
@@ -339,7 +463,9 @@ export default {
           key?: string;
           error?: string;
         };
-        if (!body.key) return new Response('missing key', { status: 400 });
+        if (!body.key || !URL_KEY_RE.test(body.key)) {
+          return new Response('invalid key', { status: 400 });
+        }
         const cfg = tuning(env);
         const status = await markFailed(
           env.DB,

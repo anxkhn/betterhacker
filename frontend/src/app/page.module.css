@@ -44,18 +44,25 @@
 }
 
 .retryBtn {
+  min-height: 44px;
   padding: 0.75rem 1.5rem;
-  border: 1px solid #333;
+  border: 1px solid var(--border-color);
   font-family: var(--font-mono);
   font-size: 0.875rem;
   font-weight: 700;
   text-transform: uppercase;
   color: var(--text-primary);
-  transition: background 0.2s, border-color 0.2s, color 0.2s;
+  transition: background 0.2s, border-color 0.2s, color 0.2s, transform 0.12s;
 }
 
-.retryBtn:hover {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #000;
+@media (hover: hover) and (pointer: fine) {
+  .retryBtn:hover {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--ink-inverse);
+  }
+}
+
+.retryBtn:active {
+  transform: scale(0.97);
 }

@@ -4,7 +4,7 @@ import "./globals.css";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import styles from "./layout.module.css";
-import { SITE_DESCRIPTION, SITE_NAME, SITE_URL } from "@/config";
+import { R2_BUCKET_URL, SITE_DESCRIPTION, SITE_NAME, SITE_TAGLINE, SITE_URL } from "@/config";
 
 const mono = JetBrains_Mono({
   subsets: ["latin"],
@@ -19,10 +19,12 @@ const sans = Google_Sans_Flex({
   variable: "--font-sans",
 });
 
+const SITE_TITLE = `${SITE_NAME} · ${SITE_TAGLINE}`;
+
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
-    default: `${SITE_NAME} · Hacker News with screenshot previews`,
+    default: SITE_TITLE,
     template: `%s · ${SITE_NAME}`,
   },
   description: SITE_DESCRIPTION,
@@ -30,6 +32,9 @@ export const metadata: Metadata = {
   keywords: [
     "Hacker News",
     "HN reader",
+    "HN doomscrolling",
+    "infinite scroll",
+    "Hacker News previews",
     "tech news",
     "screenshot previews",
     "Hacker News client",
@@ -42,14 +47,14 @@ export const metadata: Metadata = {
     type: "website",
     url: SITE_URL,
     siteName: SITE_NAME,
-    title: `${SITE_NAME} · Hacker News with screenshot previews`,
+    title: SITE_TITLE,
     description: SITE_DESCRIPTION,
     locale: "en_US",
-    images: [{ url: "/og.png", width: 1200, height: 630, alt: SITE_NAME }],
+    images: [{ url: "/og.png", width: 1200, height: 630, alt: SITE_TITLE }],
   },
   twitter: {
     card: "summary_large_image",
-    title: `${SITE_NAME} · Hacker News with screenshot previews`,
+    title: SITE_TITLE,
     description: SITE_DESCRIPTION,
     images: ["/og.png"],
   },
@@ -67,12 +72,25 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
+  interactiveWidget: "resizes-content",
 };
+
+const previewOrigin = (() => {
+  try {
+    const parsed = new URL(R2_BUCKET_URL);
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? parsed.origin
+      : null;
+  } catch {
+    return null;
+  }
+})();
 
 const jsonLd = {
   "@context": "https://schema.org",
   "@type": "WebSite",
   name: SITE_NAME,
+  headline: SITE_TAGLINE,
   url: SITE_URL,
   description: SITE_DESCRIPTION,
   inLanguage: "en",
@@ -88,7 +106,7 @@ export default function RootLayout({
     <html lang="en" className={`${mono.variable} ${sans.variable}`}>
       <head>
         <link rel="preconnect" href="https://hacker-news.firebaseio.com" />
-        <link rel="preconnect" href="https://pub-221a87c6f0c446a7bea5e95d5a05e77a.r2.dev" />
+        {previewOrigin && <link rel="preconnect" href={previewOrigin} />}
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}

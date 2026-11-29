@@ -1,11 +1,46 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { chromium, errors, type BrowserContext, type Page } from 'playwright';
 import { EXTENSION_PATH, ZOOM_EXTENSION_PATH, blocksHostname, configureBlocker, loadHosts, setCaptureZoom } from './blocker.ts';
+import {
+  RENDERER_VERSION,
+  buildFallbackCardData,
+  classifyDocument,
+  detectResponseBlocker,
+  extractOgMetadata,
+  fetchTwitterOEmbed,
+  isPdfContentType,
+  isPdfUrl,
+  isTwitterUrl,
+  renderFallbackCardHtml,
+  renderPdfViewerHtml,
+  type CaptureErrorCode,
+  type DocumentState,
+  type StoryHint,
+} from './fallback-card.ts';
+import { publicTarget, resolvePublic } from './public-proxy.ts';
 
-export const RENDERER_VERSION = 4;
-export type CaptureErrorCode = 'http_error' | 'bot_wall' | 'auth_required' | 'empty_document' | 'timeout' | 'navigation_failed' | 'capture_failed';
+const execFileAsync = promisify(execFile);
+
+export {
+  RENDERER_VERSION,
+  classifyDocument,
+  detectResponseBlocker,
+  isPdfContentType,
+  isPdfUrl,
+  type CaptureErrorCode,
+  type DocumentState,
+  type StoryHint,
+};
+
+const PDF_MAX_BYTES = 15 * 1024 * 1024;
+const PDF_FETCH_TIMEOUT_MS = 12_000;
+const PDFTOPPM_TIMEOUT_MS = 10_000;
+const FALLBACK_HTTP_STATUSES = new Set([403, 429, 503]);
+
 export class CaptureError extends Error {
   readonly code: CaptureErrorCode;
   readonly status?: number;
@@ -22,30 +57,30 @@ export function classifyCaptureFailure(error: unknown): CaptureErrorCode {
   return error instanceof errors.TimeoutError ? 'timeout' : 'capture_failed';
 }
 
-interface DocumentState {
-  title: string;
-  heading: string;
-  text: string;
-  challenge: boolean;
-  password: boolean;
-  visual: boolean;
-}
-
-export function classifyDocument(state: DocumentState): CaptureErrorCode | undefined {
-  const short = state.text.length < 4_000;
-  const wall = /^(?:just a moment|access denied|attention required|verify (?:you are|you're|that you)(?: (?:human|a human|not a robot))?|checking your browser|robot check|security verification|please unblock|enable javascript and cookies|captcha)\s*(?:[.!…]+\s*)?(?:$|[|:-]\s*\S)/i;
-  if (short && (wall.test(state.title.trim()) ||
-      (state.challenge && (wall.test(state.heading.trim()) || wall.test(state.text.trim()))))) return 'bot_wall';
-  const auth = /^(?:sign in|log in|login|authentication required|sign in required|subscribe to (?:read|continue)|subscription required)(?:\b|[.!])/i;
-  if (short && ((state.password && (auth.test(state.title.trim()) || auth.test(state.heading.trim()) || auth.test(state.text.trim()))) ||
-      /^(?:subscription required|subscribe to (?:read|continue))\s*[.!]?$/i.test(state.heading.trim()) ||
-      /^(?:please |you must |you need to )?(?:sign in|log in|subscribe) to (?:read|continue|access|view)\b/i.test(state.text.trim()))) return 'auth_required';
-  if (state.text.trim().length < 80 && !state.visual) return 'empty_document';
-  return undefined;
-}
+const CHALLENGE_SELECTOR = [
+  'form[action*="challenge"]',
+  '#challenge-form',
+  '#cf-wrapper',
+  '#cf-error-details',
+  '#challenge-running',
+  '#challenge-stage',
+  '#turnstile-wrapper',
+  '.cf-turnstile',
+  'iframe[src*="challenges.cloudflare.com"]',
+  'script[src*="/cdn-cgi/challenge-platform/"]',
+  '#px-captcha',
+  'iframe[src*="captcha-delivery.com"]',
+  '#captcha-container',
+  'aws-waf-captcha',
+  '.g-recaptcha',
+  'iframe[src*="recaptcha"]',
+  'iframe[src*="hcaptcha"]',
+  'input[name="cf-turnstile-response"]',
+  'input[name="g-recaptcha-response"]',
+].join(', ');
 
 async function documentState(page: Page): Promise<DocumentState> {
-  return page.evaluate(() => {
+  return page.evaluate((challengeSelector: string) => {
     const win = globalThis as any;
     const doc = win.document;
     const visible = (el: any) => {
@@ -55,10 +90,11 @@ async function documentState(page: Page): Promise<DocumentState> {
         box.right > 0 && box.left < win.innerWidth && css.visibility !== 'hidden' && css.display !== 'none' && css.opacity !== '0';
     };
     return {
+      url: win.location.href,
       title: doc.title,
       heading: [...doc.querySelectorAll('h1')].find(visible)?.innerText ?? '',
       text: doc.body?.innerText ?? '',
-      challenge: !!doc.querySelector('form[action*="challenge"], #challenge-form, .cf-turnstile, .g-recaptcha, iframe[src*="recaptcha"], iframe[src*="hcaptcha"], input[name="cf-turnstile-response"], input[name="g-recaptcha-response"]'),
+      challenge: !!doc.querySelector(challengeSelector),
       password: [...doc.querySelectorAll('input[type="password"]')].some(visible),
       visual: [...doc.querySelectorAll('img, svg, canvas')].some((el: any) => {
         const box = el.getBoundingClientRect();
@@ -66,24 +102,235 @@ async function documentState(page: Page): Promise<DocumentState> {
           (el.tagName !== 'IMG' || (el.complete && el.naturalWidth > 0));
       }),
     };
-  });
+  }, CHALLENGE_SELECTOR);
 }
+
+async function fetchPdfBytes(rawUrl: string, publicOnly: boolean): Promise<Buffer> {
+  let current = rawUrl;
+  const deadline = AbortSignal.timeout(PDF_FETCH_TIMEOUT_MS);
+
+  for (let hop = 0; hop <= 5; hop++) {
+    const parsed = publicOnly ? publicTarget(current) : new URL(current);
+    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('unsupported PDF protocol');
+    if (publicOnly) await resolvePublic(parsed.hostname);
+
+    const res = await fetch(parsed.href, {
+      redirect: 'manual',
+      signal: deadline,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+        Accept: 'application/pdf,*/*;q=0.8',
+      },
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location || hop === 5) throw new Error('too many PDF redirects');
+      current = new URL(location, parsed).href;
+      continue;
+    }
+
+    if (!res.ok) throw new Error(`PDF HTTP ${res.status}`);
+    const contentLength = Number(res.headers.get('content-length') ?? '0');
+    if (Number.isFinite(contentLength) && contentLength > PDF_MAX_BYTES) {
+      throw new Error('PDF exceeds size limit');
+    }
+    if (!res.body) throw new Error('empty PDF body');
+
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    const reader = res.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > PDF_MAX_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error('PDF exceeds size limit');
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    const buffer = Buffer.concat(chunks, total);
+    const hasMagic = buffer.subarray(0, 1024).includes('%PDF-');
+    if (!hasMagic && !isPdfContentType(res.headers.get('content-type') ?? undefined)) {
+      throw new Error('response is not a PDF');
+    }
+    return buffer;
+  }
+
+  throw new Error('too many PDF redirects');
+}
+
+async function renderPdfPageOnePng(pdfBytes: Buffer): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'betterhacker-pdf-'));
+  try {
+    const inputPath = join(dir, 'input.pdf');
+    const outputPrefix = join(dir, 'page');
+    await writeFile(inputPath, pdfBytes);
+    await execFileAsync(
+      'pdftoppm',
+      ['-png', '-f', '1', '-l', '1', '-singlefile', '-r', '144', inputPath, outputPrefix],
+      { timeout: PDFTOPPM_TIMEOUT_MS }
+    );
+    const png = await readFile(`${outputPrefix}.png`);
+    if (png.byteLength === 0) throw new Error('empty pdftoppm output');
+    return png.toString('base64');
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => undefined);
+  }
+}
+
+const KNOWN_CMP_SELECTOR = [
+  '#onetrust-consent-sdk',
+  '#onetrust-banner-sdk',
+  '.onetrust-pc-dark-filter',
+  '#CybotCookiebotDialog',
+  '#CybotCookiebotDialogBodyUnderlay',
+  '#didomi-host',
+  '#didomi-notice',
+  '#didomi-popup',
+  '.didomi-popup-container',
+  '.qc-cmp2-container',
+  '#truste-consent-track',
+  '.truste_overlay',
+  '.truste_box_overlay',
+  '#usercentrics-root',
+  '.cky-consent-container',
+  '.cky-overlay',
+  '.osano-cm-window',
+  '.osano-cm-dialog',
+  '.klaro',
+  '.cmplz-cookiebanner',
+  '#sp_message_container_',
+  '[id^="sp_message_container"]',
+  '#cookie-law-info-bar',
+  '.fc-consent-root',
+  '.fc-dialog-overlay',
+  '.evidon-banner',
+  '#consent_blackbar',
+  '[data-testid="cookie-policy-dialog"]',
+  '.cc-window',
+  '#cookie-banner',
+  '#cookie-consent-banner',
+].join(', ');
+
+const KNOWN_ARIA_CONSENT_SELECTOR = [
+  '[aria-label*="cookie" i]',
+  '[aria-label*="consent" i]',
+].join(', ');
 
 /** Narrow, visual-only consent cleanup. No clicks, cookies or page reconstruction. */
 export async function prepareCapture(page: Page, settleMs: number): Promise<void> {
   await page.waitForTimeout(settleMs);
-  await page.evaluate(async () => {
+  await page.evaluate(async ({ knownCmp, knownAria }: { knownCmp: string; knownAria: string }) => {
     const win = globalThis as any;
     const doc = win.document;
+    const skipTags = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'BR', 'HR', 'PATH', 'G', 'DEFS', 'SYMBOL', 'USE', 'OPTION']);
+    const consentRe = /\b(cookies?|cookie\s+(settings|policy|preferences|notice)|consent|gdpr|ccpa|your\s+privacy|privacy\s+(policy|preferences|settings|choices|notice)|accept\s+all|reject\s+all|manage\s+preferences)\b/i;
+    const newsletterRe = /\b(newsletter|sign\s+up\s+for|subscribe\s+to|join\s+our\s+(newsletter|mailing\s+list)|enter\s+your\s+email)\b/i;
+    const dialogNewsletterRe = /\b(newsletter|subscribe|sign\s+up)\b/i;
+    const rgbaRe = /^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)$/i;
+
+    const isProtected = (el: any) =>
+      !el || el.matches('html, body, main, article') || Boolean(el.querySelector('body, main, article'));
+    const isHidden = (css: any) => css.display === 'none' || css.visibility === 'hidden';
+
+    let anyPopupHidden = false;
+
     const hideConsent = () => {
-      const known = '#onetrust-banner-sdk, #onetrust-consent-sdk, #CybotCookiebotDialog, #CybotCookiebotDialogBodyUnderlay, #didomi-notice, #didomi-popup, .qc-cmp2-container, .osano-cm-dialog, .cc-window, #cookie-banner, #cookie-consent-banner';
-      const labeled = '[role="dialog"], [role="banner"], dialog';
-      for (const el of doc.querySelectorAll(`${known}, ${labeled}`)) {
-        if (el.matches('article, main') || el.querySelector('article, main')) continue;
+      for (const el of doc.querySelectorAll(knownCmp)) {
+        if (isProtected(el)) continue;
+        if (!isHidden(win.getComputedStyle(el))) {
+          el.style.setProperty('display', 'none', 'important');
+          anyPopupHidden = true;
+        }
+      }
+
+      for (const el of doc.querySelectorAll(knownAria)) {
+        if (isProtected(el)) continue;
         const css = win.getComputedStyle(el);
-        const label = `${el.getAttribute('aria-label') ?? ''} ${doc.getElementById(el.getAttribute('aria-labelledby'))?.textContent ?? ''} ${el.innerText ?? ''}`;
-        const overlay = ['fixed', 'sticky'].includes(css.position) || el.matches('dialog, [role="dialog"]');
-        if (overlay && (el.matches(known) || /\bcookies?\b/i.test(label))) el.style.setProperty('display', 'none', 'important');
+        if (isHidden(css)) continue;
+        const overlay =
+          css.position === 'fixed' ||
+          css.position === 'sticky' ||
+          el.matches('dialog, [role="dialog"], [role="banner"], [aria-modal="true"]');
+        if (overlay) {
+          el.style.setProperty('display', 'none', 'important');
+          anyPopupHidden = true;
+        }
+      }
+
+      for (const el of doc.querySelectorAll('body *')) {
+        if (skipTags.has(el.tagName) || isProtected(el)) continue;
+        const css = win.getComputedStyle(el);
+        if (isHidden(css)) continue;
+        const isDialog = el.matches('dialog, [role="dialog"], [aria-modal="true"]');
+        const isFixedOrSticky = css.position === 'fixed' || css.position === 'sticky';
+        const z = Number.parseInt(css.zIndex, 10);
+        const hasHighZ = Number.isFinite(z) && z >= 10;
+        if (!isDialog && !(isFixedOrSticky && (hasHighZ || el.matches('[role="banner"]')))) continue;
+
+        const box = el.getBoundingClientRect();
+        if (box.width <= 0 || box.height <= 0) continue;
+        const labelledBy = el.getAttribute('aria-labelledby');
+        const label = `${el.getAttribute('aria-label') ?? ''} ${labelledBy ? (doc.getElementById(labelledBy)?.textContent ?? '') : ''} ${el.innerText ?? ''}`.trim();
+        if (!label || (!isDialog && label.length > 2500)) continue;
+
+        const isNavHeader = !isDialog && el.matches('header, nav');
+        const matchesConsent = consentRe.test(label);
+        const matchesNewsletter = isDialog
+          ? dialogNewsletterRe.test(label)
+          : !isNavHeader && newsletterRe.test(label);
+
+        if (matchesConsent || matchesNewsletter) {
+          el.style.setProperty('display', 'none', 'important');
+          anyPopupHidden = true;
+        }
+      }
+
+      if (anyPopupHidden) {
+        for (const el of doc.querySelectorAll('body *')) {
+          if (skipTags.has(el.tagName) || isProtected(el)) continue;
+          const css = win.getComputedStyle(el);
+          if (isHidden(css) || css.position !== 'fixed') continue;
+          const z = Number.parseInt(css.zIndex, 10);
+          if (!Number.isFinite(z) || z < 10) continue;
+          const box = el.getBoundingClientRect();
+          const coversViewport =
+            box.width >= win.innerWidth * 0.9 &&
+            box.height >= win.innerHeight * 0.9 &&
+            box.left <= 10 &&
+            box.top <= 10;
+          if (!coversViewport) continue;
+          const bgMatch = rgbaRe.exec(css.backgroundColor ?? '');
+          const bgAlpha = bgMatch ? Number.parseFloat(bgMatch[1]) : 0;
+          const opacity = Number.parseFloat(css.opacity ?? '1');
+          const isTranslucentBg =
+            (bgAlpha > 0 && bgAlpha < 1) ||
+            (Boolean(css.backgroundColor) &&
+              css.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+              css.backgroundColor !== 'transparent' &&
+              Number.isFinite(opacity) &&
+              opacity > 0 &&
+              opacity < 1);
+          if (!isTranslucentBg || (el.innerText ?? '').trim().length > 0) continue;
+          el.style.setProperty('display', 'none', 'important');
+        }
+
+        for (const root of [doc.documentElement, doc.body]) {
+          if (!root) continue;
+          const rootCss = win.getComputedStyle(root);
+          if (rootCss.overflow === 'hidden' || rootCss.overflowY === 'hidden') {
+            root.style.setProperty('overflow', 'visible', 'important');
+            root.style.setProperty('overflow-y', 'visible', 'important');
+          }
+        }
       }
     };
     hideConsent();
@@ -105,7 +352,7 @@ export async function prepareCapture(page: Page, settleMs: number): Promise<void
     ]);
     hideConsent();
     win.scrollTo(0, 0);
-  });
+  }, { knownCmp: KNOWN_CMP_SELECTOR, knownAria: KNOWN_ARIA_CONSENT_SELECTOR });
 }
 
 export interface RenderConfig {
@@ -123,6 +370,8 @@ export interface RenderConfig {
   publicOnly?: boolean;
   captureTimeoutMs?: number;
   rejectBotWalls?: boolean;
+  useBlocker?: boolean;
+  requireBlocker?: boolean;
 }
 
 export const DEFAULT_RENDER: RenderConfig = {
@@ -167,9 +416,58 @@ export class Renderer {
     await Promise.all([...this.#contexts].map((context) => context.close().catch(() => undefined)));
   }
 
-  async render(url: string): Promise<Buffer> {
+  async #capturePage(context: BrowserContext, page: Page): Promise<Buffer> {
+    // Playwright's screenshot() only emits png/jpeg; CDP gives WebP directly,
+    // matching what the backstop produces so R2 holds one content type.
+    const client = await context.newCDPSession(page);
+    const { data } = await client.send('Page.captureScreenshot', {
+      format: 'webp',
+      quality: this.#cfg.quality,
+      captureBeyondViewport: false,
+    });
+    const buf = Buffer.from(data, 'base64');
+    if (buf.byteLength === 0) throw new CaptureError('capture_failed', 'empty screenshot');
+    return buf;
+  }
+
+  async #captureHtml(context: BrowserContext, html: string): Promise<Buffer> {
+    const cardPage = await context.newPage();
+    try {
+      await cardPage.setContent(html, { waitUntil: 'load', timeout: 5_000 });
+      return await this.#capturePage(context, cardPage);
+    } finally {
+      await cardPage.close().catch(() => undefined);
+    }
+  }
+
+  async #renderPdf(context: BrowserContext, url: string, hint?: StoryHint): Promise<Buffer> {
+    const pdfHint: StoryHint = hint ?? { url };
+    try {
+      const pdfBytes = await fetchPdfBytes(url, Boolean(this.#cfg.publicOnly));
+      const pngBase64 = await renderPdfPageOnePng(pdfBytes);
+      return await this.#captureHtml(context, renderPdfViewerHtml(pngBase64, pdfHint));
+    } catch {
+      const cardData = buildFallbackCardData(pdfHint, { kind: 'pdf' });
+      return await this.#captureHtml(context, renderFallbackCardHtml(cardData));
+    }
+  }
+
+  async #renderFallback(context: BrowserContext, url: string, hint: StoryHint, pageHtml?: string): Promise<Buffer> {
+    if (isTwitterUrl(url)) {
+      const tweet = await fetchTwitterOEmbed(url);
+      const cardData = buildFallbackCardData(hint, { kind: 'twitter', tweet });
+      return await this.#captureHtml(context, renderFallbackCardHtml(cardData));
+    }
+    const og = pageHtml ? extractOgMetadata(pageHtml) : undefined;
+    const cardData = buildFallbackCardData(hint, { kind: 'blocked', og });
+    return await this.#captureHtml(context, renderFallbackCardHtml(cardData));
+  }
+
+  async render(url: string, hint?: StoryHint): Promise<Buffer> {
     this.#lastUsed = Date.now();
-    if (this.#active >= 2) await new Promise<void>((resolve) => this.#waiting.push(resolve));
+    while (this.#active >= 2 && !this.#closed) {
+      await new Promise<void>((resolve) => this.#waiting.push(resolve));
+    }
     if (this.#closed) throw new CaptureError('capture_failed', 'Renderer closed');
     this.#active++;
     let profile: string | undefined;
@@ -177,7 +475,23 @@ export class Renderer {
     let deadline: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
     try {
-      const hosts = await loadHosts();
+      const directPdf = isPdfUrl(url);
+      const wantBlocker = !directPdf && (this.#cfg.useBlocker ?? true);
+      const requireBlocker = !directPdf && (this.#cfg.requireBlocker ?? false);
+      let hosts = new Set<string>();
+      let hasUbol = false;
+      if (wantBlocker) {
+        try {
+          hosts = await loadHosts();
+        } catch (error) {
+          if (requireBlocker || (error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+        }
+        hasUbol = await access(join(EXTENSION_PATH, 'manifest.json')).then(() => true, () => false);
+        if (!hasUbol && requireBlocker) {
+          throw new CaptureError('capture_failed', `uBOL extension missing at ${EXTENSION_PATH}`);
+        }
+      }
+      const extensions = hasUbol ? `${EXTENSION_PATH},${ZOOM_EXTENSION_PATH}` : ZOOM_EXTENSION_PATH;
       profile = await mkdtemp(join(tmpdir(), 'betterhacker-capture-'));
       context = await chromium.launchPersistentContext(profile, {
         channel: this.#cfg.channel ?? 'chromium',
@@ -185,8 +499,8 @@ export class Renderer {
         proxy: this.#cfg.proxy,
         timeout: 10_000,
         args: [
-          `--disable-extensions-except=${EXTENSION_PATH},${ZOOM_EXTENSION_PATH}`,
-          `--load-extension=${EXTENSION_PATH},${ZOOM_EXTENSION_PATH}`,
+          `--disable-extensions-except=${extensions}`,
+          `--load-extension=${extensions}`,
           '--disable-blink-features=AutomationControlled',
           '--disable-dev-shm-usage', '--no-first-run', '--no-default-browser-check',
           ...(this.#cfg.proxy ? ['--proxy-bypass-list=<-loopback>', '--disable-quic',
@@ -206,12 +520,14 @@ export class Renderer {
       });
       this.#contexts.add(context);
       if (this.#closed) throw new CaptureError('capture_failed', 'Renderer closed');
-      deadline = setTimeout(() => {
-        timedOut = true;
-        void context?.close().catch(() => undefined);
-      }, 10_000);
-      await configureBlocker(context);
-      clearTimeout(deadline);
+      if (hasUbol) {
+        deadline = setTimeout(() => {
+          timedOut = true;
+          void context?.close().catch(() => undefined);
+        }, 10_000);
+        await configureBlocker(context);
+        clearTimeout(deadline);
+      }
       if (this.#cfg.captureTimeoutMs) {
         deadline = setTimeout(() => {
           timedOut = true;
@@ -221,48 +537,113 @@ export class Renderer {
       if (this.#cfg.publicOnly) await context.routeWebSocket('**/*', (socket) => socket.close());
 
       await context.route('**/*', (route) => {
-        if (this.#cfg.publicOnly) {
-          const target = new URL(route.request().url());
+        let target: URL;
+        try {
+          target = new URL(route.request().url());
+        } catch {
+          return route.abort();
+        }
+        const safeSubresource = ['chrome-extension:', 'blob:', 'data:'].includes(target.protocol) &&
+          !route.request().isNavigationRequest();
+        if (this.#cfg.publicOnly && !safeSubresource) {
           if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password ||
               (target.port && !['80', '443'].includes(target.port))) return route.abort();
         }
-        if (blocksHostname(hosts, new URL(route.request().url()).hostname)) return route.abort('blockedbyclient');
+        if (hosts.size && target.hostname && blocksHostname(hosts, target.hostname)) return route.abort('blockedbyclient');
         if (BLOCKED_TYPES.has(route.request().resourceType())) return route.abort();
         return route.continue();
       });
 
+      if (directPdf) {
+        return await this.#renderPdf(context, url, hint);
+      }
+
       const page = await context.newPage();
       let status: number | undefined;
+      let responseHeaders: Record<string, string> = {};
       page.on('response', (response) => {
-        if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) status = response.status();
+        if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
+          status = response.status();
+          responseHeaders = response.headers();
+        }
       });
+
+      const handleBlockedOrError = async (code: CaptureErrorCode, message: string, httpStatus?: number): Promise<Buffer> => {
+        const canFallback = Boolean(hint) && (
+          code === 'bot_wall' ||
+          code === 'auth_required' ||
+          (code === 'http_error' && httpStatus !== undefined && FALLBACK_HTTP_STATUSES.has(httpStatus))
+        );
+        if (canFallback && hint) {
+          const html = await page.content().catch(() => '');
+          return await this.#renderFallback(context!, url, hint, html);
+        }
+        throw new CaptureError(code, message, httpStatus);
+      };
+
+      const isDownloadPdf = (error: unknown) => {
+        const msg = String(error);
+        if (!msg.includes('Download is starting')) return false;
+        const disposition = responseHeaders['content-disposition']?.toLowerCase() ?? '';
+        return isPdfUrl(url) || isPdfUrl(page.url()) || isPdfContentType(responseHeaders['content-type']) || disposition.includes('.pdf');
+      };
+
       try {
         await page.goto(url, { waitUntil: 'domcontentloaded', timeout: this.#cfg.timeoutMs });
       } catch (error) {
-        if (status && status >= 400) throw new CaptureError('http_error', `HTTP ${status}`, status);
+        if (isDownloadPdf(error)) {
+          const targetUrl = page.url() && page.url() !== 'about:blank' ? page.url() : url;
+          return await this.#renderPdf(context, targetUrl, hint);
+        }
+        const responseBlocker = detectResponseBlocker(status, responseHeaders, page.url() || url);
+        if (responseBlocker && this.#cfg.rejectBotWalls) {
+          return await handleBlockedOrError(responseBlocker, responseBlocker.replaceAll('_', ' '), status);
+        }
+        if (status && status >= 400) {
+          return await handleBlockedOrError('http_error', `HTTP ${status}`, status);
+        }
         if (!(error instanceof errors.TimeoutError)) throw new CaptureError('navigation_failed', String(error));
         // A stalled resource may delay DOMContentLoaded after useful HTML arrived.
-        if (!status || classifyDocument(await documentState(page))) throw new CaptureError('timeout', 'Navigation timed out without a meaningful document');
+        let state: DocumentState | undefined;
+        if (status) {
+          try { state = await documentState(page); } catch { state = undefined; }
+        }
+        if (!state || classifyDocument(state)) throw new CaptureError('timeout', 'Navigation timed out without a meaningful document');
       }
-      if (status && status >= 400) throw new CaptureError('http_error', `HTTP ${status}`, status);
+
+      const finalUrl = page.url() || url;
+      if (isPdfContentType(responseHeaders['content-type']) || isPdfUrl(finalUrl)) {
+        return await this.#renderPdf(context, finalUrl, hint);
+      }
+
+      const initialBlocker = detectResponseBlocker(status, responseHeaders, finalUrl);
+      if (initialBlocker && this.#cfg.rejectBotWalls) {
+        return await handleBlockedOrError(initialBlocker, initialBlocker.replaceAll('_', ' '), status);
+      }
+      if (status && status >= 400) {
+        return await handleBlockedOrError('http_error', `HTTP ${status}`, status);
+      }
+
       await setCaptureZoom(context, page);
       await prepareCapture(page, this.#cfg.settleMs);
-      if (status && status >= 400) throw new CaptureError('http_error', `HTTP ${status}`, status);
+
+      const settledUrl = page.url() || url;
+      if (isPdfContentType(responseHeaders['content-type']) || isPdfUrl(settledUrl)) {
+        return await this.#renderPdf(context, settledUrl, hint);
+      }
+      const settledBlocker = detectResponseBlocker(status, responseHeaders, settledUrl);
+      if (settledBlocker && this.#cfg.rejectBotWalls) {
+        return await handleBlockedOrError(settledBlocker, settledBlocker.replaceAll('_', ' '), status);
+      }
+      if (status && status >= 400) {
+        return await handleBlockedOrError('http_error', `HTTP ${status}`, status);
+      }
       const reason = classifyDocument(await documentState(page));
-      if (reason && (reason === 'empty_document' || this.#cfg.rejectBotWalls)) throw new CaptureError(reason, reason.replaceAll('_', ' '));
+      if (reason && (reason === 'empty_document' || this.#cfg.rejectBotWalls)) {
+        return await handleBlockedOrError(reason, reason.replaceAll('_', ' '));
+      }
 
-      // Playwright's screenshot() only emits png/jpeg; CDP gives WebP directly,
-      // matching what the backstop produces so R2 holds one content type.
-      const client = await context.newCDPSession(page);
-      const { data } = await client.send('Page.captureScreenshot', {
-        format: 'webp',
-        quality: this.#cfg.quality,
-        captureBeyondViewport: false,
-      });
-
-      const buf = Buffer.from(data, 'base64');
-      if (buf.byteLength === 0) throw new CaptureError('capture_failed', 'empty screenshot');
-      return buf;
+      return await this.#capturePage(context, page);
     } catch (error) {
       if (timedOut) throw new CaptureError('timeout', 'Capture deadline exceeded');
       throw error;

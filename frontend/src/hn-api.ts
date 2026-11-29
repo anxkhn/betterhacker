@@ -42,14 +42,27 @@ function chunkArray<T>(array: T[], size: number): T[][] {
  * callers which already hold the topstories ranking do not have to re-request
  * it.
  */
-export async function getStoriesFromIds(ids: number[]): Promise<HNItem[]> {
+export async function getStoriesFromIds(
+  ids: number[],
+  signal?: AbortSignal
+): Promise<HNItem[]> {
   const chunks = chunkArray(ids, 50);
   let allItems: HNItem[] = [];
 
   for (const chunk of chunks) {
-    const promises = chunk.map(id => getItem(id));
-    const results = await Promise.all(promises);
-    const validItems = results.filter((item): item is HNItem => item !== null);
+    if (signal?.aborted) break;
+    const results = await Promise.allSettled(
+      chunk.map(id => getItem(id, signal))
+    );
+    const validItems: HNItem[] = [];
+    for (let i = 0; i < results.length; i++) {
+      const result = results[i];
+      if (result.status === 'fulfilled') {
+        if (result.value !== null) validItems.push(result.value);
+      } else if (!signal?.aborted) {
+        console.error(`Error fetching item ${chunk[i]}:`, result.reason);
+      }
+    }
     allItems = [...allItems, ...validItems];
   }
 
@@ -61,33 +74,56 @@ export async function getTopStories(limit = 100): Promise<HNItem[]> {
   return getStoriesFromIds(ids.slice(0, limit));
 }
 
-export async function getItem(id: number): Promise<HNItem | null> {
+function parseStoryUrl(rawUrl: unknown, id: number): { url: string; domain: string } {
+  const fallback = {
+    url: `https://news.ycombinator.com/item?id=${id}`,
+    domain: 'news.ycombinator.com',
+  };
+
+  if (typeof rawUrl !== 'string' || !rawUrl) return fallback;
+
   try {
-    const res = await fetch(`${API_BASE}/item/${id}.json`);
-    const item = await res.json();
-
-    if (!item || item.type !== 'story' || item.deleted || item.dead) return null;
-
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return fallback;
+    }
     return {
-      id: item.id,
-      title: item.title,
-      points: item.score,
-      user: item.by,
-      time: item.time,
-      time_ago: timeAgo(item.time),
-      comments_count: item.descendants || 0,
-      type: item.type,
-      url: item.url || `https://news.ycombinator.com/item?id=${item.id}`,
-      domain: item.url ? new URL(item.url).hostname.replace('www.', '') : 'news.ycombinator.com',
+      url: parsed.href,
+      domain: parsed.hostname.replace(/^www\./, ''),
     };
-  } catch (error) {
-    console.error(`Error fetching item ${id}:`, error);
-    return null;
+  } catch {
+    return fallback;
   }
 }
 
+export async function getItem(
+  id: number,
+  signal?: AbortSignal
+): Promise<HNItem | null> {
+  const res = await fetch(`${API_BASE}/item/${id}.json`, { signal });
+  if (!res.ok) throw new Error(`item ${id} responded ${res.status}`);
+
+  const item = await res.json();
+  if (!item || item.type !== 'story' || item.deleted || item.dead) return null;
+
+  const { url, domain } = parseStoryUrl(item.url, item.id);
+
+  return {
+    id: item.id,
+    title: item.title,
+    points: item.score,
+    user: item.by,
+    time: item.time,
+    time_ago: timeAgo(item.time),
+    comments_count: item.descendants || 0,
+    type: item.type,
+    url,
+    domain,
+  };
+}
+
 function timeAgo(time: number): string {
-  const between = Date.now() / 1000 - Number(time);
+  const between = Math.max(0, Date.now() / 1000 - Number(time));
   if (between < 3600) {
     return pluralize(Math.floor(between / 60), ' minute') + ' ago';
   } else if (between < 86400) {

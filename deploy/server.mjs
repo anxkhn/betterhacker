@@ -37,7 +37,7 @@ async function safeOpen(root, relative) {
   const file = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     // Verify the opened descriptor too, so a directory swap cannot escape the root.
-    if (await realpath(`/proc/self/fd/${file.fd}`) !== target) throw fail('ENOENT');
+    if (process.platform === 'linux' && await realpath(`/proc/self/fd/${file.fd}`) !== target) throw fail('ENOENT');
     const stat = await file.stat();
     if (!stat.isFile()) throw fail('ENOENT');
     return { file, stat };
@@ -145,11 +145,26 @@ function story(item, captures) {
   };
 }
 
+function etagMatches(header, etag) {
+  if (!header) return false;
+  const trimmed = header.trim();
+  if (trimmed === '*') return true;
+  const target = etag.replace(/^W\//, '');
+  return trimmed.split(',').some(tag => tag.trim().replace(/^W\//, '') === target);
+}
+
 async function serveFile(req, res, root, relative, cache) {
   const { file, stat } = await safeOpen(root, relative);
+  const etag = `W/"${stat.size}-${Math.trunc(stat.mtimeMs)}"`;
+  if (etagMatches(req.headers['if-none-match'], etag)) {
+    await file.close();
+    res.writeHead(304, { ETag: etag, 'Cache-Control': cache });
+    res.end();
+    return;
+  }
   res.writeHead(200, {
     'Content-Type': mime[path.extname(relative)] || 'application/octet-stream',
-    'Content-Length': stat.size, 'Cache-Control': cache,
+    'Content-Length': stat.size, 'Cache-Control': cache, ETag: etag,
   });
   if (req.method === 'HEAD') {
     await file.close();
@@ -171,8 +186,12 @@ const server = createServer(async (req, res) => {
     return send(req, res, 405, 'Method not allowed\n');
   }
   try {
+    const rawUrl = req.url ?? '/';
+    const queryIndex = rawUrl.indexOf('?');
+    const rawPath = queryIndex === -1 ? rawUrl : rawUrl.slice(0, queryIndex);
+    const query = queryIndex === -1 ? '' : rawUrl.slice(queryIndex + 1);
     let pathname;
-    try { pathname = decodeURIComponent(req.url.split('?')[0]); }
+    try { pathname = decodeURIComponent(rawPath); }
     catch { return send(req, res, 400, 'Invalid path\n'); }
     if (!pathname.startsWith('/') || /[\x00-\x1f\x7f\\]/.test(pathname)
       || pathname.split('/').some(part => part === '..' || part === '.')) {
@@ -185,8 +204,12 @@ const server = createServer(async (req, res) => {
         const health = status(current);
         let captures = {};
         try {
-          captures = JSON.parse((await readBounded(dataRoot, 'screenshot-cache.json', 1024 * 1024)).text);
-        } catch {}
+          captures = JSON.parse((await readBounded(dataRoot, 'screenshot-cache.json', 4 * 1024 * 1024)).text);
+        } catch (error) {
+          if (error?.code !== 'ENOENT') {
+            console.warn(`Failed to load screenshot-cache.json: ${error?.code || error?.name || 'Error'}: ${error?.message || error}`);
+          }
+        }
         health.screenshots = { ready: current.data.feeds.top.filter(item => captures[String(item.id)]?.captured_at && captures[String(item.id)]?.url === item.url).length, total: current.data.feeds.top.length };
         const body = pathname === '/stories.json'
           ? current.data.feeds.top.slice(0, 100).filter(item => Number.isSafeInteger(item.id) && item.id > 0).map(item => story(item, captures))
@@ -200,7 +223,8 @@ const server = createServer(async (req, res) => {
     if (pathname.startsWith('/previews/')) {
       const match = /^\/previews\/screenshots\/([0-9]+)\.webp$/.exec(pathname);
       if (!match) return send(req, res, 404, 'Not found\n');
-      return await serveFile(req, res, dataRoot, `screenshots/${match[1]}.webp`, 'no-cache');
+      const cache = new URLSearchParams(query).get('v') ? 'public, max-age=86400' : 'no-cache';
+      return await serveFile(req, res, dataRoot, `screenshots/${match[1]}.webp`, cache);
     }
     const relative = pathname.slice(1);
     const candidates = pathname.endsWith('/') ? [`${relative}index.html`]

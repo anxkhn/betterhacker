@@ -1,28 +1,141 @@
 "use client";
 
-import { useState, useEffect, useMemo, useRef } from "react";
+import {
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useCallback,
+  useSyncExternalStore,
+} from "react";
+import { createPortal } from "react-dom";
+import Image from "next/image";
+import { X } from "lucide-react";
 import { useIntersectionObserver } from "../hooks/useIntersectionObserver";
+import { usePrefetchImages } from "../hooks/usePrefetchImages";
 import NewsItem from "./NewsItem";
+import type { MobileViewMode } from "./Header";
 import { HNItem } from "../hn-api";
-import styles from "../app/page.module.css";
+import { R2_BUCKET_URL } from "@/config";
+import { shotKeyForUrl } from "@/shot-key";
+import pageStyles from "../app/page.module.css";
+import styles from "./StoryList.module.css";
 
 interface StoryListProps {
   r2Stories: HNItem[];
   apiStories: HNItem[];
-  onLoadMore: () => void;
+  onLoadMore?: () => void;
   loadingMore: boolean;
   hasMore: boolean;
+  totalAvailable?: number;
+  preloading?: boolean;
 }
 
 const BATCH_SIZE = 30;
 const PREFETCH_MARGIN = 10; // Ask for more once this close to the end
+
+const PREVIEW_W = 400;
+const PREVIEW_H = 225;
+const VIEWPORT_INSET = 12;
+const HEADER_CLEARANCE = 72;
+const CORRIDOR_WIDTH = 180;
+const ROW_RIGHT_INSET = 12;
+const CLOSE_GRACE_MS = 120;
+const FADE_OUT_MS = 140;
+const SHIMMER_DELAY_MS = 120;
+const ROW_SWITCH_MS = 200;
+const SWIPE_THRESHOLD = 48;
+
+const VIEW_STORAGE_KEY = "betterhacker:mobile-view";
+const VIEW_CHANGE_EVENT = "betterhacker:view-change";
+
+function subscribeMobileView(callback: () => void) {
+  window.addEventListener(VIEW_CHANGE_EVENT, callback);
+  window.addEventListener("storage", callback);
+  return () => {
+    window.removeEventListener(VIEW_CHANGE_EVENT, callback);
+    window.removeEventListener("storage", callback);
+  };
+}
+
+function getMobileViewSnapshot(): MobileViewMode {
+  try {
+    return window.localStorage.getItem(VIEW_STORAGE_KEY) === "compact"
+      ? "compact"
+      : "previews";
+  } catch {
+    return "previews";
+  }
+}
+
+function getMobileViewServerSnapshot(): MobileViewMode {
+  return "previews";
+}
+
+interface RowPreviewMetrics {
+  itemId: number;
+  y: number;
+  rowLeft: number;
+  rowWidth: number;
+  corridorMinX: number;
+  corridorMaxX: number;
+}
+
+function computeRowMetrics(itemId: number, rect: DOMRect): RowPreviewMetrics {
+  const y = Math.min(
+    Math.max(HEADER_CLEARANCE, rect.top + rect.height / 2 - PREVIEW_H / 2),
+    window.innerHeight - PREVIEW_H - VIEWPORT_INSET
+  );
+  const corridorMaxX = Math.max(
+    VIEWPORT_INSET,
+    Math.min(
+      rect.right - PREVIEW_W - ROW_RIGHT_INSET,
+      window.innerWidth - PREVIEW_W - VIEWPORT_INSET
+    )
+  );
+  const corridorMinX = Math.max(VIEWPORT_INSET, corridorMaxX - CORRIDOR_WIDTH);
+  return {
+    itemId,
+    y,
+    rowLeft: rect.left,
+    rowWidth: Math.max(rect.width, 1),
+    corridorMinX,
+    corridorMaxX,
+  };
+}
+
+function computeCorridorX(metrics: RowPreviewMetrics, clientX: number): number {
+  const t = Math.min(
+    1,
+    Math.max(0, (clientX - metrics.rowLeft) / metrics.rowWidth)
+  );
+  return metrics.corridorMinX + t * (metrics.corridorMaxX - metrics.corridorMinX);
+}
+
+// The backdrop is the dialog element itself, so a hit on the dialog outside its
+// box is a backdrop hit. Padding inside the box never counts.
+function isBackdropHit(
+  e: React.PointerEvent<HTMLDialogElement> | React.MouseEvent<HTMLDialogElement>
+) {
+  if (e.target !== e.currentTarget) return false;
+  const r = e.currentTarget.getBoundingClientRect();
+  return (
+    e.clientX < r.left ||
+    e.clientX > r.right ||
+    e.clientY < r.top ||
+    e.clientY > r.bottom
+  );
+}
 
 export default function StoryList({
   r2Stories,
   apiStories,
   onLoadMore,
   loadingMore,
-  hasMore
+  hasMore,
+  totalAvailable,
+  preloading = false,
 }: StoryListProps) {
   // stories.json is a snapshot and the live ranking shifts under it, so the two
   // sources can describe the same story. Merge on id.
@@ -40,61 +153,580 @@ export default function StoryList({
 
   const [visibleCount, setVisibleCount] = useState(BATCH_SIZE);
 
+  const mobileView = useSyncExternalStore(
+    subscribeMobileView,
+    getMobileViewSnapshot,
+    getMobileViewServerSnapshot
+  );
+
   const loadTriggerRef = useRef<HTMLDivElement>(null);
   const inView = useIntersectionObserver(loadTriggerRef, {
-    rootMargin: "600px",
+    rootMargin: "800px",
   });
 
   // Reveal another batch whenever the sentinel enters view, or whenever new
   // items arrive while it is already in view. Neither dependency is written by
   // this effect, so it cannot re-trigger itself.
-  //
-  // useIntersectionObserver exposes the observer as a plain boolean, so an
-  // effect is the only place this transition can be observed. The bail-out
-  // above plus Math.min keep it to a single settling render.
   useEffect(() => {
     if (!inView) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- bridging an external observer subscription
-    setVisibleCount(prev => Math.min(prev + BATCH_SIZE, itemCount));
+    setVisibleCount((prev) => Math.min(prev + BATCH_SIZE, itemCount));
   }, [inView, itemCount]);
 
   // Fetch more from the API as the revealed window approaches the end of what
   // we hold.
   useEffect(() => {
-    if (!inView || !hasMore || loadingMore) return;
+    if (!inView || !hasMore || loadingMore || !onLoadMore) return;
     if (visibleCount < itemCount - PREFETCH_MARGIN) return;
     onLoadMore();
   }, [inView, visibleCount, itemCount, hasMore, loadingMore, onLoadMore]);
 
-  const visibleItems = allItems.slice(0, visibleCount);
-  const moreToCome = loadingMore || hasMore || visibleCount < itemCount;
+  const visibleItems = useMemo(
+    () => allItems.slice(0, visibleCount),
+    [allItems, visibleCount]
+  );
+  const shotKeys = useMemo(
+    () => allItems.map((s) => s.shot).filter((k): k is string => !!k),
+    [allItems]
+  );
+  // Sequentially waterfall-load screenshots up to 75 stories ahead of the current
+  // viewport (even before scrolling, starting at 105) so hovers hit warm cache.
+  usePrefetchImages(shotKeys, visibleCount + 75);
+
+  const moreToCome =
+    loadingMore || preloading || hasMore || visibleCount < itemCount;
+  const waitingOnNetwork =
+    (loadingMore || preloading) && visibleCount >= itemCount;
+
+  const statusText = waitingOnNetwork
+    ? "Loading more stories..."
+    : !moreToCome
+      ? itemCount > 0
+        ? `End of top ${itemCount} stories`
+        : "You've reached the end."
+      : "";
+  void totalAvailable;
+
+  // --- Shared desktop hover preview ---
+  const [displayItem, setDisplayItem] = useState<HNItem | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [derivedShot, setDerivedShot] = useState<{
+    itemId: number;
+    key: string | null;
+  } | null>(null);
+  const previewAnchorRef = useRef<HTMLDivElement>(null);
+  const pointerPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const activeRowRef = useRef<RowPreviewMetrics | null>(null);
+  const hoveredIdRef = useRef<number | null>(null);
+  const closeGraceTimerRef = useRef<number | null>(null);
+  const unmountTimerRef = useRef<number | null>(null);
+  const rowSwitchUntilRef = useRef<number>(0);
+
+  const clearPreviewTimers = useCallback(() => {
+    if (closeGraceTimerRef.current !== null) {
+      window.clearTimeout(closeGraceTimerRef.current);
+      closeGraceTimerRef.current = null;
+    }
+    if (unmountTimerRef.current !== null) {
+      window.clearTimeout(unmountTimerRef.current);
+      unmountTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearPreviewTimers, [clearPreviewTimers]);
+
+  useEffect(() => {
+    if (!displayItem || displayItem.shot) return;
+    let cancelled = false;
+    const itemUrl =
+      displayItem.url || `https://news.ycombinator.com/item?id=${displayItem.id}`;
+    shotKeyForUrl(itemUrl).then((key) => {
+      if (!cancelled) {
+        setDerivedShot({ itemId: displayItem.id, key });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [displayItem]);
+
+  const derivedResolvedForHovered =
+    displayItem !== null &&
+    !displayItem.shot &&
+    derivedShot?.itemId === displayItem.id;
+  const activeHoverKey = displayItem
+    ? displayItem.shot ?? (derivedResolvedForHovered ? derivedShot.key : null)
+    : null;
+  const hoverThumbnailPath = activeHoverKey
+    ? `${R2_BUCKET_URL}/${activeHoverKey}`
+    : null;
+
+  const statusToken = `${displayItem?.id ?? ""}|${activeHoverKey ?? ""}|${
+    displayItem?.shot ? "published" : "derived"
+  }`;
+  const [hoverStatus, setHoverStatus] = useState<"loading" | "ready" | "missing">(
+    "loading"
+  );
+  const [seenToken, setSeenToken] = useState(statusToken);
+  const [shimmerToken, setShimmerToken] = useState<string | null>(null);
+  const [lastReadyPath, setLastReadyPath] = useState<string | null>(null);
+  const [backdropPath, setBackdropPath] = useState<string | null>(null);
+
+  if (seenToken !== statusToken) {
+    setSeenToken(statusToken);
+    setBackdropPath(displayItem ? lastReadyPath : null);
+    setHoverStatus("loading");
+  }
+  const effectiveHoverStatus =
+    derivedResolvedForHovered && !activeHoverKey ? "missing" : hoverStatus;
+
+  useEffect(() => {
+    if (!displayItem || effectiveHoverStatus !== "loading") return;
+    const timer = window.setTimeout(() => {
+      setShimmerToken(statusToken);
+    }, SHIMMER_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [displayItem, effectiveHoverStatus, statusToken]);
+
+  const showLoadingOverlay =
+    effectiveHoverStatus === "loading" && shimmerToken === statusToken;
+
+  useLayoutEffect(() => {
+    const el = previewAnchorRef.current;
+    if (!el || !displayItem) return;
+    const { x, y } = pointerPosRef.current;
+    el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+  }, [displayItem]);
+
+  const handleHoverEnter = useCallback(
+    (item: HNItem, e: React.PointerEvent<HTMLLIElement>) => {
+      clearPreviewTimers();
+      const metrics = computeRowMetrics(
+        item.id,
+        e.currentTarget.getBoundingClientRect()
+      );
+      const x = computeCorridorX(metrics, e.clientX);
+      const y = metrics.y;
+      const switchingRow =
+        activeRowRef.current !== null && activeRowRef.current.itemId !== item.id;
+      activeRowRef.current = metrics;
+      hoveredIdRef.current = item.id;
+      pointerPosRef.current = { x, y };
+      rowSwitchUntilRef.current = switchingRow
+        ? performance.now() + ROW_SWITCH_MS
+        : 0;
+      if (previewAnchorRef.current) {
+        previewAnchorRef.current.dataset.tracking = "false";
+        previewAnchorRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      }
+      setDisplayItem(item);
+      setPreviewOpen(true);
+    },
+    [clearPreviewTimers]
+  );
+
+  const handleHoverMove = useCallback(
+    (id: number, e: React.PointerEvent<HTMLLIElement>) => {
+      const metrics = activeRowRef.current;
+      if (!metrics || metrics.itemId !== id) return;
+      const x = computeCorridorX(metrics, e.clientX);
+      const y = metrics.y;
+      pointerPosRef.current = { x, y };
+      const el = previewAnchorRef.current;
+      if (el) {
+        if (performance.now() >= rowSwitchUntilRef.current) {
+          el.dataset.tracking = "true";
+        }
+        el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      }
+    },
+    []
+  );
+
+  const handleHoverLeave = useCallback(
+    (id: number) => {
+      if (hoveredIdRef.current !== id) return;
+      clearPreviewTimers();
+      closeGraceTimerRef.current = window.setTimeout(() => {
+        closeGraceTimerRef.current = null;
+        hoveredIdRef.current = null;
+        setPreviewOpen(false);
+        unmountTimerRef.current = window.setTimeout(() => {
+          unmountTimerRef.current = null;
+          activeRowRef.current = null;
+          setDisplayItem(null);
+          setLastReadyPath(null);
+          setBackdropPath(null);
+        }, FADE_OUT_MS);
+      }, CLOSE_GRACE_MS);
+    },
+    [clearPreviewTimers]
+  );
+
+  // --- Shared swipeable lightbox dialog ---
+  const shotStories = useMemo(() => {
+    const result: Array<{ item: HNItem; rank: number; shotUrl: string }> = [];
+    for (let i = 0; i < visibleItems.length; i += 1) {
+      const item = visibleItems[i];
+      if (!item.shot) continue;
+      result.push({
+        item,
+        rank: i + 1,
+        shotUrl: `${R2_BUCKET_URL}/${item.shot}`,
+      });
+    }
+    return result;
+  }, [visibleItems]);
+
+  const [lightboxId, setLightboxId] = useState<number | null>(null);
+  const [zoomed, setZoomed] = useState(false);
+
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const shotScrollRef = useRef<HTMLDivElement>(null);
+  const returnFocusRef = useRef<HTMLButtonElement | null>(null);
+  const instantOpenRef = useRef(false);
+  const backdropDown = useRef(false);
+  const tapStart = useRef<{ x: number; y: number; multi: boolean } | null>(null);
+  const activePointers = useRef(0);
+  const swipedRef = useRef(false);
+  const zoomAnchor = useRef<{
+    rx: number;
+    ry: number;
+    px: number;
+    py: number;
+  } | null>(null);
+
+  const activeLightboxIndex = useMemo(() => {
+    if (lightboxId === null) return -1;
+    return shotStories.findIndex((entry) => entry.item.id === lightboxId);
+  }, [shotStories, lightboxId]);
+
+  const activeLightbox =
+    activeLightboxIndex >= 0 ? shotStories[activeLightboxIndex] : null;
+
+  const handleOpenLightbox = useCallback(
+    (id: number, triggerEl: HTMLButtonElement | null, instant: boolean) => {
+      returnFocusRef.current = triggerEl;
+      instantOpenRef.current = instant;
+      setZoomed(false);
+      setLightboxId(id);
+    },
+    []
+  );
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (activeLightbox && !dialog.open) {
+      dialog.toggleAttribute("data-instant", instantOpenRef.current);
+      dialog.showModal();
+      shotScrollRef.current?.focus({ preventScroll: true });
+    } else if (!activeLightbox && dialog.open) {
+      dialog.close();
+    }
+  }, [activeLightbox]);
+
+  useLayoutEffect(() => {
+    const el = shotScrollRef.current;
+    const a = zoomAnchor.current;
+    zoomAnchor.current = null;
+    if (!el || !a) return;
+    el.scrollLeft = a.rx * el.scrollWidth - a.px;
+    el.scrollTop = a.ry * el.scrollHeight - a.py;
+  }, [zoomed]);
+
+  const setZoom = (next: boolean, px?: number, py?: number) => {
+    const el = shotScrollRef.current;
+    if (next === zoomed || !el) return;
+    if (el.scrollWidth <= 0 || el.scrollHeight <= 0) {
+      setZoomed(next);
+      return;
+    }
+    const x = px ?? el.clientWidth / 2;
+    const y = py ?? el.clientHeight / 2;
+    zoomAnchor.current = {
+      rx: (el.scrollLeft + x) / el.scrollWidth,
+      ry: (el.scrollTop + y) / el.scrollHeight,
+      px: x,
+      py: y,
+    };
+    setZoomed(next);
+  };
+
+  const navigateLightbox = (delta: -1 | 1) => {
+    if (activeLightboxIndex < 0) return;
+    const nextIndex = activeLightboxIndex + delta;
+    if (nextIndex < 0 || nextIndex >= shotStories.length) return;
+    zoomAnchor.current = null;
+    setZoomed(false);
+    setLightboxId(shotStories[nextIndex].item.id);
+    if (shotScrollRef.current) {
+      shotScrollRef.current.scrollLeft = 0;
+      shotScrollRef.current.scrollTop = 0;
+    }
+  };
+
+  const activeDomain =
+    activeLightbox?.item.domain || "news.ycombinator.com";
+  const activeArticleUrl =
+    activeLightbox?.item.url ||
+    (activeLightbox
+      ? `https://news.ycombinator.com/item?id=${activeLightbox.item.id}`
+      : "");
+  const activeCommentsUrl = activeLightbox
+    ? `https://news.ycombinator.com/item?id=${activeLightbox.item.id}`
+    : "";
 
   return (
     <>
-      <div className={styles.list}>
+      <ol className={styles.list}>
         {visibleItems.map((item, index) => (
           <NewsItem
             key={item.id}
-            id={item.id.toString()}
+            item={item}
             rank={index + 1}
-            title={item.title}
-            url={item.url || `https://news.ycombinator.com/item?id=${item.id}`}
-            domain={item.domain || 'news.ycombinator.com'}
-            points={item.points || 0}
-            user={item.user || 'unknown'}
-            time={item.time_ago}
-            comments={item.comments_count}
-            shot={item.shot}
-            shouldPreloadImage={index < 100} // Preload for R2 items
+            mobileView={mobileView}
+            onHoverEnter={handleHoverEnter}
+            onHoverMove={handleHoverMove}
+            onHoverLeave={handleHoverLeave}
+            onOpenLightbox={handleOpenLightbox}
           />
         ))}
-      </div>
+      </ol>
 
-      <div ref={loadTriggerRef} className={styles.loadMore}>
-        <div className={styles.loadingSpinner} role="status" aria-live="polite">
-          {moreToCome ? 'Loading more stories...' : "You've reached the end."}
+      <div ref={loadTriggerRef} className={pageStyles.loadMore}>
+        <div
+          className={pageStyles.loadingSpinner}
+          role="status"
+          aria-live="polite"
+        >
+          {statusText}
         </div>
       </div>
+
+      {displayItem &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div ref={previewAnchorRef} className={styles.previewAnchor}>
+            <div
+              className={styles.preview}
+              data-state={previewOpen ? "open" : "closing"}
+            >
+              <div className={styles.previewFrame}>
+                {backdropPath &&
+                  backdropPath !== hoverThumbnailPath &&
+                  effectiveHoverStatus !== "missing" &&
+                  !showLoadingOverlay && (
+                    <Image
+                      src={backdropPath}
+                      alt=""
+                      aria-hidden="true"
+                      width={PREVIEW_W}
+                      height={PREVIEW_H}
+                      loading="eager"
+                      className={styles.previewImgPrev}
+                    />
+                  )}
+
+                {hoverThumbnailPath && effectiveHoverStatus !== "missing" && (
+                  <Image
+                    key={hoverThumbnailPath}
+                    src={hoverThumbnailPath}
+                    alt=""
+                    aria-hidden="true"
+                    width={PREVIEW_W}
+                    height={PREVIEW_H}
+                    loading="eager"
+                    onLoad={() => {
+                      setHoverStatus("ready");
+                      setLastReadyPath(hoverThumbnailPath);
+                    }}
+                    onError={() => setHoverStatus("missing")}
+                    data-state={effectiveHoverStatus}
+                    className={styles.previewImg}
+                  />
+                )}
+
+                {(showLoadingOverlay || effectiveHoverStatus === "missing") && (
+                  <div className={styles.previewOverlay}>
+                    {showLoadingOverlay ? (
+                      <>
+                        <span className={styles.shimmer} aria-hidden="true" />
+                        <span className={styles.previewLabel}>
+                          Loading preview
+                        </span>
+                      </>
+                    ) : (
+                      <span className={styles.previewLabel}>
+                        No preview yet
+                        <span className={styles.previewSub}>
+                          {displayItem.domain || "news.ycombinator.com"}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      <dialog
+        ref={dialogRef}
+        className={styles.shotDialog}
+        aria-label={
+          activeLightbox ? `Preview of ${activeDomain}` : "Page preview"
+        }
+        aria-describedby="shot-lightbox-hint"
+        onPointerDown={(e) => {
+          backdropDown.current = isBackdropHit(e);
+        }}
+        onClick={(e) => {
+          if (backdropDown.current && isBackdropHit(e)) {
+            e.currentTarget.close();
+          }
+          backdropDown.current = false;
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowLeft") {
+            e.preventDefault();
+            navigateLightbox(-1);
+          } else if (e.key === "ArrowRight") {
+            e.preventDefault();
+            navigateLightbox(1);
+          }
+        }}
+        onClose={() => {
+          setLightboxId(null);
+          setZoomed(false);
+          activePointers.current = 0;
+          tapStart.current = null;
+          swipedRef.current = false;
+          // Safari does not focus buttons on tap, so native focus return is
+          // unreliable. Always hand focus back to the trigger button.
+          returnFocusRef.current?.focus({ preventScroll: true });
+        }}
+      >
+        <button
+          type="button"
+          className={styles.shotDialogClose}
+          aria-label="Close preview"
+          onClick={() => dialogRef.current?.close()}
+        >
+          <X size={20} aria-hidden="true" />
+        </button>
+
+        <div
+          ref={shotScrollRef}
+          className={styles.shotDialogScroll}
+          data-zoomed={zoomed || undefined}
+          tabIndex={0}
+          role="region"
+          aria-label="Screenshot"
+          aria-describedby="shot-lightbox-hint"
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              setZoom(!zoomed);
+            }
+          }}
+          onPointerDown={(e) => {
+            activePointers.current += 1;
+            if (activePointers.current > 1) {
+              if (tapStart.current) tapStart.current.multi = true;
+            } else {
+              tapStart.current = { x: e.clientX, y: e.clientY, multi: false };
+              swipedRef.current = false;
+            }
+          }}
+          onPointerUp={(e) => {
+            activePointers.current = Math.max(0, activePointers.current - 1);
+            const start = tapStart.current;
+            if (!zoomed && start && !start.multi) {
+              const dx = e.clientX - start.x;
+              const dy = e.clientY - start.y;
+              if (
+                Math.abs(dx) >= SWIPE_THRESHOLD &&
+                Math.abs(dx) > Math.abs(dy)
+              ) {
+                swipedRef.current = true;
+                tapStart.current = null;
+                navigateLightbox(dx < 0 ? 1 : -1);
+              }
+            }
+          }}
+          onPointerCancel={() => {
+            activePointers.current = Math.max(0, activePointers.current - 1);
+            tapStart.current = null;
+            swipedRef.current = false;
+          }}
+        >
+          {activeLightbox && (
+            <Image
+              key={activeLightbox.shotUrl}
+              src={activeLightbox.shotUrl}
+              alt={`Screenshot of ${activeDomain}`}
+              width={1280}
+              height={720}
+              loading="eager"
+              draggable={false}
+              onClick={(e) => {
+                if (swipedRef.current) {
+                  swipedRef.current = false;
+                  return;
+                }
+                const start = tapStart.current;
+                tapStart.current = null;
+                // detail 0 is a synthetic click; pointer clicks need a clean tap.
+                if (
+                  e.detail !== 0 &&
+                  (!start ||
+                    start.multi ||
+                    Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8)
+                ) {
+                  return;
+                }
+                const box = shotScrollRef.current?.getBoundingClientRect();
+                if (!box) return;
+                setZoom(!zoomed, e.clientX - box.left, e.clientY - box.top);
+              }}
+            />
+          )}
+        </div>
+
+        {activeLightbox && (
+          <div className={styles.shotDialogBar}>
+            <div className={styles.shotDialogMeta}>
+              <span className={styles.shotDialogTitle}>
+                #{activeLightbox.rank} · {activeDomain}
+              </span>
+              <span id="shot-lightbox-hint" className={styles.shotDialogHint}>
+                Tap to zoom · Swipe to browse
+              </span>
+            </div>
+            <div className={styles.shotDialogActions}>
+              <a
+                href={activeArticleUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={styles.shotDialogLink}
+              >
+                Article
+              </a>
+              <a
+                href={activeCommentsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={styles.shotDialogLink}
+              >
+                Comments
+              </a>
+            </div>
+          </div>
+        )}
+      </dialog>
     </>
   );
 }

@@ -41,8 +41,8 @@ export async function resolvePublic(host: string, resolve: Resolver = (name) => 
 
 const HOP_HEADERS = ['connection', 'proxy-connection', 'proxy-authorization', 'keep-alive', 'transfer-encoding', 'upgrade', 'te', 'trailer'];
 
-export async function startPublicProxy() {
-  const hosts = await loadHosts();
+export async function startPublicProxy(options?: { hosts?: Set<string> }) {
+  const hosts = options?.hosts ?? await loadHosts();
   const sockets = new Set<Socket>();
   const track = (socket: Socket) => {
     sockets.add(socket);

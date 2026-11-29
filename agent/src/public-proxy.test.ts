@@ -35,7 +35,7 @@ test('rejects schemes, credentials and non-web ports and normalizes disguised IP
 });
 
 test('live proxy blocks private HTTP targets and CONNECT tunnels', async () => {
-  const proxy = await startPublicProxy();
+  const proxy = await startPublicProxy({ hosts: new Set(['blocked.example']) });
   const endpoint = new URL(proxy.server);
   const status = (path: string, method = 'GET') => new Promise<number>((resolve, reject) => {
     const req = request({ hostname: endpoint.hostname, port: endpoint.port, path, method, agent: false });
@@ -46,8 +46,8 @@ test('live proxy blocks private HTTP targets and CONNECT tunnels', async () => {
   });
   try {
     for (const target of ['http://127.0.0.1/', 'http://localhost/', 'http://169.254.169.254/',
-      'http://[::1]/', 'http://2130706433/', 'http://example.com:8080/']) assert.equal(await status(target), 403);
+      'http://[::1]/', 'http://2130706433/', 'http://example.com:8080/', 'http://blocked.example/']) assert.equal(await status(target), 403);
     for (const target of ['127.0.0.1:443', '[::1]:443', '169.254.169.254:80',
-      'example.com:22', 'user@example.com:443', 'example.com:443/path']) assert.equal(await status(target, 'CONNECT'), 403);
+      'example.com:22', 'user@example.com:443', 'example.com:443/path', 'blocked.example:443']) assert.equal(await status(target, 'CONNECT'), 403);
   } finally { await proxy.close(); }
 });

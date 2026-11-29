@@ -4,6 +4,8 @@
  * the only credential this machine needs.
  */
 import { hostname } from 'node:os';
+import { loadHosts } from './blocker.ts';
+import { publicTarget, startPublicProxy } from './public-proxy.ts';
 import { DEFAULT_RENDER, Renderer } from './render.ts';
 
 interface Job {
@@ -30,18 +32,46 @@ if (!WORKER_URL || !AGENT_TOKEN) {
 }
 
 const authHeaders = { Authorization: `Bearer ${AGENT_TOKEN}` };
-const renderer = new Renderer(DEFAULT_RENDER);
+let hosts: Set<string>;
+try {
+  hosts = await loadHosts();
+} catch (err) {
+  if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+  console.warn('1Hosts list not found; running public proxy without ad-host blocklist');
+  hosts = new Set();
+}
+const proxy = await startPublicProxy({ hosts });
+const renderer = new Renderer({
+  ...DEFAULT_RENDER,
+  proxy: { server: proxy.server, bypass: '<-loopback>' },
+  publicOnly: true,
+  rejectBotWalls: true,
+});
 
 let running = true;
 let consecutiveErrors = 0;
+const inFlight = new Set<Promise<boolean>>();
+let wakeSleep: (() => void) | undefined;
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      wakeSleep = undefined;
+      resolve();
+    }, ms);
+    wakeSleep = () => {
+      clearTimeout(timer);
+      wakeSleep = undefined;
+      resolve();
+    };
+  });
 
 async function claim(max: number): Promise<Job[]> {
   const res = await fetch(`${WORKER_URL}/jobs/claim`, {
     method: 'POST',
     headers: { ...authHeaders, 'Content-Type': 'application/json' },
     body: JSON.stringify({ agent: AGENT_ID, max }),
+    signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) throw new Error(`claim ${res.status}: ${(await res.text()).slice(0, 200)}`);
   const body = (await res.json()) as { jobs?: Job[] };
@@ -55,6 +85,7 @@ async function complete(job: Job, image: Buffer): Promise<void> {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'image/webp' },
       body: new Uint8Array(image),
+      signal: AbortSignal.timeout(15_000),
     }
   );
   if (!res.ok) {
@@ -67,28 +98,34 @@ async function reportFailure(job: Job, error: string): Promise<void> {
     method: 'POST',
     headers: { ...authHeaders, 'Content-Type': 'application/json' },
     body: JSON.stringify({ key: job.urlKey, error: error.slice(0, 500) }),
+    signal: AbortSignal.timeout(15_000),
   }).catch(() => undefined);
 }
 
 async function processJob(job: Job): Promise<boolean> {
   const started = Date.now();
+  let image: Buffer;
   try {
-    const image = await renderer.render(job.url);
+    const target = publicTarget(job.url);
+    const domain = target.hostname.replace(/^www\./i, '');
+    image = await renderer.render(job.url, { url: job.url, domain });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await reportFailure(job, message);
+    console.warn(`fail  ${job.urlKey}  ${Date.now() - started}ms  ${job.url}  ${message}`);
+    return false;
+  }
+  try {
     await complete(job, image);
     console.log(
       `ok    ${job.urlKey}  ${(image.byteLength / 1024).toFixed(0)}KB  ${Date.now() - started}ms  ${job.url}`
     );
     return true;
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
     // Failing to reach the Worker is our problem, not the URL's: reporting it
     // would burn one of that URL's limited attempts.
-    if (message.startsWith('complete ')) {
-      console.error(`upload failed ${job.urlKey}: ${message}`);
-      return false;
-    }
-    await reportFailure(job, message);
-    console.warn(`fail  ${job.urlKey}  ${Date.now() - started}ms  ${job.url}  ${message}`);
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`upload failed ${job.urlKey}: ${message}`);
     return false;
   }
 }
@@ -97,7 +134,13 @@ async function tick(): Promise<number> {
   const jobs = await claim(CONCURRENCY);
   if (jobs.length === 0) return 0;
   // Already bounded: the Worker leases at most CONCURRENCY jobs.
-  await Promise.all(jobs.map(processJob));
+  const tasks = jobs.map((job) => {
+    const task = processJob(job);
+    inFlight.add(task);
+    task.finally(() => inFlight.delete(task));
+    return task;
+  });
+  await Promise.all(tasks);
   return jobs.length;
 }
 
@@ -109,6 +152,7 @@ async function main(): Promise<void> {
     const n = await tick();
     console.log(`processed ${n} job(s)`);
     await renderer.close();
+    await proxy.close();
     return;
   }
 
@@ -116,6 +160,7 @@ async function main(): Promise<void> {
     try {
       const n = await tick();
       consecutiveErrors = 0;
+      if (!running) break;
       if (n > 0) {
         await sleep(BUSY_POLL_MS);
       } else {
@@ -123,6 +168,7 @@ async function main(): Promise<void> {
         await sleep(IDLE_POLL_MS);
       }
     } catch (err) {
+      if (!running) break;
       consecutiveErrors++;
       const message = err instanceof Error ? err.message : String(err);
       // Sleep and network loss land here. Cap the backoff so waking is quick.
@@ -133,17 +179,32 @@ async function main(): Promise<void> {
   }
 }
 
+let shuttingDown: Promise<void> | undefined;
+function shutdown(exitCode: number): Promise<void> {
+  if (!shuttingDown) {
+    running = false;
+    wakeSleep?.();
+    shuttingDown = (async () => {
+      await Promise.allSettled([...inFlight]);
+      await renderer.close();
+      await proxy.close();
+    })();
+  }
+  return shuttingDown.finally(() => process.exit(exitCode));
+}
+
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     if (!running) process.exit(1);
     console.log(`\n${signal} received, finishing up...`);
-    running = false;
-    renderer.close().finally(() => process.exit(0));
+    void shutdown(0);
   });
 }
 
 main().catch(async (err) => {
   console.error(err);
+  await Promise.allSettled([...inFlight]);
   await renderer.close();
+  await proxy.close();
   process.exit(1);
 });
