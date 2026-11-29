@@ -167,20 +167,35 @@ async function fetchPdfBytes(rawUrl: string, publicOnly: boolean): Promise<Buffe
   throw new Error('too many PDF redirects');
 }
 
-async function renderPdfPageOnePng(pdfBytes: Buffer): Promise<string> {
+async function renderPdfPageOneWebp(pdfBytes: Buffer, quality: number): Promise<Buffer> {
   const dir = await mkdtemp(join(tmpdir(), 'betterhacker-pdf-'));
   try {
     const inputPath = join(dir, 'input.pdf');
     const outputPrefix = join(dir, 'page');
+    const pngPath = `${outputPrefix}.png`;
+    const webpPath = `${outputPrefix}.webp`;
     await writeFile(inputPath, pdfBytes);
     await execFileAsync(
       'pdftoppm',
       ['-png', '-f', '1', '-l', '1', '-singlefile', '-r', '144', inputPath, outputPrefix],
       { timeout: PDFTOPPM_TIMEOUT_MS }
     );
-    const png = await readFile(`${outputPrefix}.png`);
-    if (png.byteLength === 0) throw new Error('empty pdftoppm output');
-    return png.toString('base64');
+    try {
+      await execFileAsync(
+        'ffmpeg',
+        ['-y', '-loglevel', 'error', '-i', pngPath, '-vf', "scale='min(1280,iw)':-1", '-c:v', 'libwebp', '-quality', String(quality), webpPath],
+        { timeout: PDFTOPPM_TIMEOUT_MS }
+      );
+    } catch {
+      await execFileAsync(
+        'cwebp',
+        ['-quiet', '-q', String(quality), '-resize', '1280', '0', pngPath, '-o', webpPath],
+        { timeout: PDFTOPPM_TIMEOUT_MS }
+      );
+    }
+    const webp = await readFile(webpPath);
+    if (webp.byteLength === 0) throw new Error('empty PDF webp output');
+    return webp;
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => undefined);
   }
@@ -444,8 +459,7 @@ export class Renderer {
     const pdfHint: StoryHint = hint ?? { url };
     try {
       const pdfBytes = await fetchPdfBytes(url, Boolean(this.#cfg.publicOnly));
-      const pngBase64 = await renderPdfPageOnePng(pdfBytes);
-      return await this.#captureHtml(context, renderPdfViewerHtml(pngBase64, pdfHint));
+      return await renderPdfPageOneWebp(pdfBytes, this.#cfg.quality);
     } catch {
       const cardData = buildFallbackCardData(pdfHint, { kind: 'pdf' });
       return await this.#captureHtml(context, renderFallbackCardHtml(cardData));
@@ -476,6 +490,14 @@ export class Renderer {
     let timedOut = false;
     try {
       const directPdf = isPdfUrl(url);
+      if (directPdf) {
+        try {
+          const pdfBytes = await fetchPdfBytes(url, Boolean(this.#cfg.publicOnly));
+          return await renderPdfPageOneWebp(pdfBytes, this.#cfg.quality);
+        } catch {
+          // Fall back to Chromium card only if direct PDF rendering fails.
+        }
+      }
       const wantBlocker = !directPdf && (this.#cfg.useBlocker ?? true);
       const requireBlocker = !directPdf && (this.#cfg.requireBlocker ?? false);
       let hosts = new Set<string>();
