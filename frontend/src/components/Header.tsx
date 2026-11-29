@@ -1,16 +1,23 @@
 "use client";
 
-import { useState, useRef, useEffect, useSyncExternalStore } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
-import { Terminal, Search, X, Image as ImageIcon, List } from 'lucide-react';
+import { usePathname } from 'next/navigation';
+import {
+  Terminal,
+  Search,
+  X,
+  Image as ImageIcon,
+  List,
+  Settings,
+  ArrowLeft,
+} from 'lucide-react';
 import styles from './Header.module.css';
 import { SITE_NAME } from '@/config';
 import { clarityEvent, clarityTag } from '@/lib/clarity';
+import { useSettings, updateSetting, type MobileViewMode } from '@/lib/settings';
 
-export type MobileViewMode = 'previews' | 'compact';
-
-const VIEW_STORAGE_KEY = 'betterhacker:mobile-view';
-const VIEW_CHANGE_EVENT = 'betterhacker:view-change';
+export type { MobileViewMode } from '@/lib/settings';
 
 const NAV = [
   { label: 'new', href: 'https://news.ycombinator.com/newest' },
@@ -22,51 +29,21 @@ const NAV = [
   { label: 'submit', href: 'https://news.ycombinator.com/submit' },
 ];
 
-function subscribeMobileView(callback: () => void) {
-  window.addEventListener(VIEW_CHANGE_EVENT, callback);
-  window.addEventListener('storage', callback);
-  return () => {
-    window.removeEventListener(VIEW_CHANGE_EVENT, callback);
-    window.removeEventListener('storage', callback);
-  };
-}
-
-function getMobileViewSnapshot(): MobileViewMode {
-  try {
-    return window.localStorage.getItem(VIEW_STORAGE_KEY) === 'compact'
-      ? 'compact'
-      : 'previews';
-  } catch {
-    return 'previews';
-  }
-}
-
-function getMobileViewServerSnapshot(): MobileViewMode {
-  return 'previews';
-}
-
 export default function Header() {
+  const pathname = usePathname();
+  const isSettingsPage = (pathname ?? '').replace(/\/$/, '') === '/settings';
+
   const [searchOpen, setSearchOpen] = useState(false);
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
 
-  const mobileView = useSyncExternalStore(
-    subscribeMobileView,
-    getMobileViewSnapshot,
-    getMobileViewServerSnapshot
-  );
+  const { mobileView } = useSettings();
 
   const setMobileView = (next: MobileViewMode) => {
     if (next === mobileView) return;
-    try {
-      window.localStorage.setItem(VIEW_STORAGE_KEY, next);
-    } catch {
-      // Storage unavailable (private browsing or quota); still notify listeners.
-    }
-    window.dispatchEvent(new CustomEvent(VIEW_CHANGE_EVENT, { detail: next }));
+    updateSetting('mobileView', next);
     clarityEvent(
       next === 'previews' ? 'view_toggle_previews' : 'view_toggle_compact'
     );
-    clarityTag('mobile_view', next);
   };
 
   useEffect(() => {
@@ -106,34 +83,36 @@ export default function Header() {
         </nav>
 
         <div className={styles.actions}>
-          <div
-            className={styles.viewToggle}
-            role="group"
-            aria-label="Mobile story layout"
-          >
-            <button
-              type="button"
-              className={styles.viewToggleBtn}
-              data-active={mobileView === 'previews' || undefined}
-              aria-label="Previews view"
-              title="Previews"
-              aria-pressed={mobileView === 'previews'}
-              onClick={() => setMobileView('previews')}
+          {!isSettingsPage && (
+            <div
+              className={styles.viewToggle}
+              role="group"
+              aria-label="Mobile story layout"
             >
-              <ImageIcon size={16} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className={styles.viewToggleBtn}
-              data-active={mobileView === 'compact' || undefined}
-              aria-label="Compact view"
-              title="Compact"
-              aria-pressed={mobileView === 'compact'}
-              onClick={() => setMobileView('compact')}
-            >
-              <List size={16} aria-hidden="true" />
-            </button>
-          </div>
+              <button
+                type="button"
+                className={styles.viewToggleBtn}
+                data-active={mobileView === 'previews' || undefined}
+                aria-label="Previews view"
+                title="Previews"
+                aria-pressed={mobileView === 'previews'}
+                onClick={() => setMobileView('previews')}
+              >
+                <ImageIcon size={16} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={styles.viewToggleBtn}
+                data-active={mobileView === 'compact' || undefined}
+                aria-label="Compact view"
+                title="Compact"
+                aria-pressed={mobileView === 'compact'}
+                onClick={() => setMobileView('compact')}
+              >
+                <List size={16} aria-hidden="true" />
+              </button>
+            </div>
+          )}
 
           <button
             type="button"
@@ -172,6 +151,32 @@ export default function Header() {
               className={styles.searchInput}
             />
           </form>
+
+          {isSettingsPage ? (
+            <Link
+              href="/"
+              className={styles.settingsBtn}
+              data-active="true"
+              aria-label="Back to feed"
+              title="Back to feed"
+              onClick={() => clarityEvent('settings_back_to_feed')}
+            >
+              <ArrowLeft size={17} aria-hidden="true" />
+            </Link>
+          ) : (
+            <Link
+              href="/settings"
+              className={styles.settingsBtn}
+              aria-label="Settings"
+              title="Settings"
+              onClick={() => {
+                setSearchOpen(false);
+                clarityEvent('settings_open');
+              }}
+            >
+              <Settings size={17} aria-hidden="true" />
+            </Link>
+          )}
 
           <a
             className={styles.loginBtn}

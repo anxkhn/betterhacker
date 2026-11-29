@@ -20,11 +20,13 @@ function isSaveDataEnabled(): boolean {
  */
 export function usePrefetchImages(
     shotKeys: string[],
-    count: number = 100
+    count: number = 100,
+    enabled: boolean = true
 ): void {
     const prefetchedRef = useRef<Set<string>>(new Set());
 
     useEffect(() => {
+        if (!enabled) return;
         if (shotKeys.length === 0) return;
         if (isSaveDataEnabled()) return;
 
@@ -64,7 +66,7 @@ export function usePrefetchImages(
             cancelled = true;
             window.clearTimeout(timer);
         };
-    }, [shotKeys, count]);
+    }, [shotKeys, count, enabled]);
 }
 
 /**

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 import { Bookmark, Star, X } from "lucide-react";
 import {
   clarityEvent,
@@ -8,18 +9,34 @@ import {
   clarityUpgrade,
   initClarity,
 } from "@/lib/clarity";
+import { syncSettingsToClarity } from "@/lib/settings";
 import styles from "./EngagementToast.module.css";
 
 const BOOKMARK_STORAGE_KEY = "betterhacker:cta-bookmark";
 const GITHUB_STORAGE_KEY = "betterhacker:cta-github";
-const VIEW_STORAGE_KEY = "betterhacker:mobile-view";
+const SESSION_SHOWN_KEY = "betterhacker:cta-session-shown";
+const STORAGE_PROBE_KEY = "betterhacker:cta-probe";
 const GITHUB_REPO_URL = "https://github.com/anxkhn/betterhacker";
+
+const MIN_DWELL_MS = 45_000;
+const MIN_DESKTOP_STORIES = 60;
 
 type CtaStep = "bookmark" | "github" | null;
 type Platform = "mac" | "mobile" | "other";
 
 function randomBetween(min: number, max: number): number {
   return Math.floor(min + Math.random() * (max - min + 1));
+}
+
+function isStorageWritable(): boolean {
+  try {
+    window.localStorage.setItem(STORAGE_PROBE_KEY, "1");
+    const ok = window.localStorage.getItem(STORAGE_PROBE_KEY) === "1";
+    window.localStorage.removeItem(STORAGE_PROBE_KEY);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 function readFlag(key: string): boolean {
@@ -30,11 +47,27 @@ function readFlag(key: string): boolean {
   }
 }
 
-function writeFlag(key: string): void {
+function writeDismissal(key: string, reason: string): void {
   try {
-    window.localStorage.setItem(key, "1");
+    window.localStorage.setItem(key, `dismissed:${reason}:${Date.now()}`);
   } catch {
     // Storage unavailable (private browsing or quota).
+  }
+}
+
+function hasShownInSession(): boolean {
+  try {
+    return window.sessionStorage.getItem(SESSION_SHOWN_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+function markShownInSession(step: Exclude<CtaStep, null>): void {
+  try {
+    window.sessionStorage.setItem(SESSION_SHOWN_KEY, `${step}:${Date.now()}`);
+  } catch {
+    // Session storage unavailable; in-memory ref still guards this tab.
   }
 }
 
@@ -48,91 +81,131 @@ function detectPlatform(): Platform {
 }
 
 export default function EngagementToast() {
+  const pathname = usePathname();
+  const isMainFeed = (pathname ?? "").replace(/\/$/, "") === "";
+
   const [activeStep, setActiveStep] = useState<CtaStep>(null);
   const [platform, setPlatform] = useState<Platform>("other");
 
   const activeStepRef = useRef<CtaStep>(null);
-  const bookmarkDoneRef = useRef(false);
-  const githubDoneRef = useRef(false);
-  const bookmarkThresholdRef = useRef(Infinity);
-  const githubThresholdRef = useRef(Infinity);
+  const sessionShownRef = useRef(false);
 
   useEffect(() => {
     initClarity();
 
     const isMobileLayout = window.matchMedia("(max-width: 768px)").matches;
     clarityTag("device_layout", isMobileLayout ? "mobile" : "desktop");
+    syncSettingsToClarity();
 
-    let initialMobileView = "previews";
-    try {
-      if (window.localStorage.getItem(VIEW_STORAGE_KEY) === "compact") {
-        initialMobileView = "compact";
-      }
-    } catch {
-      // Ignore storage access errors.
-    }
-    clarityTag("mobile_view", initialMobileView);
-
-    const detected = detectPlatform();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- client-only platform detection after hydration
-    setPlatform(detected);
+    setPlatform(detectPlatform());
 
-    const bookmarkAlreadyDone = readFlag(BOOKMARK_STORAGE_KEY);
-    const githubAlreadyDone = readFlag(GITHUB_STORAGE_KEY);
-    bookmarkDoneRef.current = bookmarkAlreadyDone;
-    githubDoneRef.current = githubAlreadyDone;
-
-    if (bookmarkAlreadyDone && githubAlreadyDone) return;
-
-    if (!bookmarkAlreadyDone) {
-      bookmarkThresholdRef.current = randomBetween(1100, 1700);
-    } else if (!githubAlreadyDone) {
-      githubThresholdRef.current = randomBetween(2800, 3600);
+    if (!isMainFeed) {
+      if (activeStepRef.current !== null) {
+        activeStepRef.current = null;
+        setActiveStep(null);
+      }
+      return;
     }
+
+    if (!isStorageWritable()) return;
+
+    if (sessionShownRef.current || hasShownInSession()) {
+      sessionShownRef.current = true;
+      return;
+    }
+
+    const bookmarkDone = readFlag(BOOKMARK_STORAGE_KEY);
+    const githubDone = readFlag(GITHUB_STORAGE_KEY);
+    if (bookmarkDone && githubDone) return;
+
+    const eligibleStep: Exclude<CtaStep, null> = !bookmarkDone
+      ? "bookmark"
+      : "github";
+
+    const threshold = isMobileLayout
+      ? eligibleStep === "bookmark"
+        ? randomBetween(6500, 8200)
+        : randomBetween(7800, 9600)
+      : eligibleStep === "bookmark"
+        ? randomBetween(5000, 6500)
+        : randomBetween(6000, 7800);
+
+    const dwellStart = Date.now();
 
     const handleScroll = () => {
-      if (activeStepRef.current !== null) return;
-      const y = window.scrollY;
+      if (activeStepRef.current !== null || sessionShownRef.current) return;
+      if (Date.now() - dwellStart < MIN_DWELL_MS) return;
+      if (window.scrollY < threshold) return;
+      if (document.querySelector("dialog[open]") !== null) return;
 
-      if (!bookmarkDoneRef.current && y >= bookmarkThresholdRef.current) {
-        activeStepRef.current = "bookmark";
-        setActiveStep("bookmark");
-        clarityEvent("cta_bookmark_shown");
+      if (!isMobileLayout) {
+        const storyCount = document.querySelectorAll("ol > li").length;
+        if (storyCount < MIN_DESKTOP_STORIES) return;
+      }
+
+      const storageKey =
+        eligibleStep === "bookmark"
+          ? BOOKMARK_STORAGE_KEY
+          : GITHUB_STORAGE_KEY;
+      if (readFlag(storageKey) || hasShownInSession()) {
+        sessionShownRef.current = true;
+        window.removeEventListener("scroll", handleScroll);
         return;
       }
 
-      if (
-        bookmarkDoneRef.current &&
-        !githubDoneRef.current &&
-        y >= githubThresholdRef.current
-      ) {
-        activeStepRef.current = "github";
-        setActiveStep("github");
-        clarityEvent("cta_github_star_shown");
-      }
+      sessionShownRef.current = true;
+      markShownInSession(eligibleStep);
+      activeStepRef.current = eligibleStep;
+      setActiveStep(eligibleStep);
+      window.removeEventListener("scroll", handleScroll);
+
+      clarityEvent(
+        eligibleStep === "bookmark"
+          ? "cta_bookmark_shown"
+          : "cta_github_star_shown"
+      );
     };
 
     window.addEventListener("scroll", handleScroll, { passive: true });
     return () => {
       window.removeEventListener("scroll", handleScroll);
     };
-  }, []);
+  }, [isMainFeed]);
 
-  const dismissBookmark = (eventName: "cta_bookmark_ack" | "cta_bookmark_dismiss") => {
-    writeFlag(BOOKMARK_STORAGE_KEY);
-    bookmarkDoneRef.current = true;
+  useEffect(() => {
+    if (activeStep === null) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (activeStep === "bookmark") {
+        writeDismissal(BOOKMARK_STORAGE_KEY, "escape");
+        activeStepRef.current = null;
+        setActiveStep(null);
+        clarityEvent("cta_bookmark_dismiss");
+      } else {
+        writeDismissal(GITHUB_STORAGE_KEY, "escape");
+        activeStepRef.current = null;
+        setActiveStep(null);
+        clarityEvent("cta_github_star_dismiss");
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [activeStep]);
+
+  const dismissBookmark = (reason: "ack" | "close") => {
+    writeDismissal(BOOKMARK_STORAGE_KEY, reason);
     activeStepRef.current = null;
     setActiveStep(null);
-    clarityEvent(eventName);
-
-    if (!githubDoneRef.current) {
-      githubThresholdRef.current = window.scrollY + randomBetween(1800, 2600);
-    }
+    clarityEvent(reason === "ack" ? "cta_bookmark_ack" : "cta_bookmark_dismiss");
   };
 
   const dismissGithub = (clickedStar: boolean) => {
-    writeFlag(GITHUB_STORAGE_KEY);
-    githubDoneRef.current = true;
+    writeDismissal(GITHUB_STORAGE_KEY, clickedStar ? "click" : "close");
     activeStepRef.current = null;
     setActiveStep(null);
 
@@ -144,7 +217,7 @@ export default function EngagementToast() {
     }
   };
 
-  if (activeStep === null) return null;
+  if (!isMainFeed || activeStep === null) return null;
 
   if (activeStep === "bookmark") {
     return (
@@ -174,7 +247,7 @@ export default function EngagementToast() {
             type="button"
             className={styles.closeBtn}
             aria-label="Dismiss bookmark reminder"
-            onClick={() => dismissBookmark("cta_bookmark_dismiss")}
+            onClick={() => dismissBookmark("close")}
           >
             <X size={16} aria-hidden="true" />
           </button>
@@ -183,7 +256,7 @@ export default function EngagementToast() {
           <button
             type="button"
             className={styles.ackBtn}
-            onClick={() => dismissBookmark("cta_bookmark_ack")}
+            onClick={() => dismissBookmark("ack")}
           >
             Got it
           </button>
