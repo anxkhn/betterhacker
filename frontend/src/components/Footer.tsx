@@ -44,6 +44,32 @@ export default function Footer() {
             className={styles.input}
           />
         </form>
+        <div className={styles.links}>
+          <a
+            href="https://labs.anaskhan.me"
+            target="_blank"
+            rel="noopener noreferrer"
+            className={styles.link}
+          >
+            labs.anaskhan.me
+          </a>
+          <a
+            href="https://anaskhan.me"
+            target="_blank"
+            rel="noopener noreferrer"
+            className={styles.link}
+          >
+            anaskhan.me
+          </a>
+          <a
+            href="https://github.com/anxkhn/betterhacker"
+            target="_blank"
+            rel="noopener noreferrer"
+            className={styles.link}
+          >
+            github
+          </a>
+        </div>
       </div>
     </footer>
   );

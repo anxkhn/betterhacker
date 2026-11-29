@@ -1,5 +1,5 @@
 <div align="center">
-  <a href="https://betterhacker.pages.dev">
+  <a href="https://labs.anaskhan.me/betterhacker/">
     <img src="frontend/public/icon.svg" alt="BetterHacker icon" width="64" height="64" />
   </a>
 
@@ -10,7 +10,7 @@
   </p>
 
   <p>
-    <a href="https://betterhacker.pages.dev">Live Site</a>
+    <a href="https://labs.anaskhan.me/betterhacker/">Live Site</a>
     &nbsp;&middot;&nbsp;
     <a href="#features">Features</a>
     &nbsp;&middot;&nbsp;
@@ -23,7 +23,7 @@
 
   <br />
 
-  <a href="https://betterhacker.pages.dev">
+  <a href="https://labs.anaskhan.me/betterhacker/">
     <img src="frontend/public/og.png" alt="BetterHacker preview banner" width="100%" />
   </a>
 </div>
