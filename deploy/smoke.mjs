@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { request } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 
 const child = spawn(process.execPath, [new URL('./server.mjs', import.meta.url).pathname], {
   env: { ...process.env, PORT: '0' }, stdio: ['ignore', 'pipe', 'pipe'],
@@ -69,6 +70,13 @@ try {
   assert.deepEqual(Object.keys(items[0]).sort(), ['id', 'title', 'points', 'user', 'time', 'time_ago', 'comments_count', 'type', 'url', 'domain', 'shot'].sort());
   assert.equal(items[0].id, snapshot.feeds.top[0].id);
   assert.equal(items[0].points, snapshot.feeds.top[0].score);
+  const topFeed = await get('/feeds/top.json');
+  assert.equal(topFeed.code, 200);
+  assert.equal(topFeed.headers['cache-control'], 'no-store');
+  const topFeedItems = JSON.parse(topFeed.body);
+  assert.equal(topFeedItems.length, items.length);
+  assert.equal(topFeedItems[0].id, items[0].id);
+  assert.equal((await get('/feeds/invalid.json')).code, 404);
   for (const item of items) {
     assert.ok(item.shot === null || /^screenshots\/[0-9]+\.webp\?v=/.test(item.shot));
   }
@@ -103,6 +111,10 @@ try {
     );
     assert.equal(typeof status.preview_coverage.top_30_captured, 'number');
     assert.ok(status.preview_coverage.by_error_code && typeof status.preview_coverage.by_error_code === 'object');
+    assert.ok(status.feeds_coverage && typeof status.feeds_coverage === 'object');
+    assert.equal(status.feeds_coverage.top.total, snapshot.feeds.top.length);
+    assert.equal(typeof status.feeds_coverage.top.captured, 'number');
+    assert.equal(typeof status.feeds_coverage.top.top_30_captured, 'number');
     assert.ok(Array.isArray(status.missing_previews));
     assert.equal(response.headers['cache-control'], 'no-store');
   }

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { DEFAULT_RENDER, RENDERER_VERSION, Renderer, classifyCaptureFailure, type CaptureErrorCode } from './render.ts';
 import { extractDomain, type StoryHint } from './fallback-card.ts';
 import { publicTarget, startPublicProxy } from './public-proxy.ts';
+import { refreshFeedsSnapshot, type FeedName } from './refresh-feeds.ts';
 
 interface Story {
   id: number;
@@ -44,7 +45,9 @@ const cachePath = join(data, 'screenshot-cache.json');
 const failedDomainsPath = join(data, 'failed-domains.json');
 const failedLogPath = join(data, 'failed-sites.jsonl');
 const shots = join(data, 'screenshots');
-const snapshot = JSON.parse(await readFile(join(data, 'current.json'), 'utf8')) as { feeds: Record<string, Story[] | undefined> & { top: Story[] } };
+const snapshot = process.env.SKIP_FEED_REFRESH === '1'
+  ? JSON.parse(await readFile(join(data, 'current.json'), 'utf8')) as { feeds: Record<string, Story[] | undefined> & { top: Story[] } }
+  : await refreshFeedsSnapshot(data) as { feeds: Record<string, Story[] | undefined> & { top: Story[] } };
 let cache: Record<string, Capture> = {};
 try { cache = JSON.parse(await readFile(cachePath, 'utf8')); }
 catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
@@ -89,11 +92,27 @@ for (const name of await readdir(shots)) {
     await unlink(filePath).catch(() => undefined);
   }
 }
-const pending: Story[] = [];
+const FEED_PRIORITY: readonly FeedName[] = ['top', 'show', 'best', 'new', 'jobs', 'ask'];
+const sortedFeeds: Story[][] = [];
+for (const feedName of FEED_PRIORITY) {
+  const list = snapshot.feeds?.[feedName];
+  if (!Array.isArray(list) || list.length === 0) continue;
+  sortedFeeds.push([...list].sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity)));
+}
+const maxFeedLength = sortedFeeds.reduce((max, list) => Math.max(max, list.length), 0);
+const interleaved: Story[] = [];
 const seen = new Set<number>();
-for (const story of [...snapshot.feeds.top].sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity))) {
-  if (!Number.isSafeInteger(story.id) || story.id <= 0 || !story.url || seen.has(story.id)) continue;
-  seen.add(story.id);
+for (let rankIndex = 0; rankIndex < maxFeedLength; rankIndex++) {
+  for (const list of sortedFeeds) {
+    if (rankIndex >= list.length) continue;
+    const story = list[rankIndex];
+    if (!Number.isSafeInteger(story.id) || story.id <= 0 || !story.url || seen.has(story.id)) continue;
+    seen.add(story.id);
+    interleaved.push(story);
+  }
+}
+const pending: Story[] = [];
+for (const story of interleaved) {
   const previous = cache[story.id];
   const same = previous?.url === story.url;
   const exists = same && await stat(join(shots, `${story.id}.webp`)).then((file) => file.isFile()).catch(() => false);
@@ -101,7 +120,7 @@ for (const story of [...snapshot.feeds.top].sort((a, b) => (a.rank ?? Infinity) 
   if (exists && previous.renderer_version === RENDERER_VERSION && previous.captured_at && now - Date.parse(previous.captured_at) < 86_400_000) continue;
   pending.push(story);
 }
-// Stable sorting keeps ranking for never-attempted stories, then rotates old attempts.
+// Stable sorting keeps interleaved rank priority for never-attempted stories, then rotates old attempts.
 pending.sort((a, b) => {
   const attempted = (story: Story) => cache[story.id]?.url === story.url ? Date.parse(cache[story.id].attempted_at) || 0 : 0;
   return attempted(a) - attempted(b);

@@ -1,9 +1,10 @@
 import {
+  getFeedStoryIds,
   getStories,
-  getTopStoryIds,
   refreshTimeAgo,
   toFrontendStory,
   type FrontendStory,
+  type HNFeedType,
 } from './hn-api';
 import { normalizeUrl, r2KeyFor, urlKey } from './url-key';
 import { DEFAULT_CAPTURE, capture, type BrowserRunBinding } from './screenshot';
@@ -101,10 +102,16 @@ function authorized(request: Request, env: Env): boolean {
   return tokenMatches(token, env.AGENT_TOKEN);
 }
 
+const SECONDARY_FEEDS = ['new', 'best', 'ask', 'show', 'jobs'] as const;
+const SECONDARY_FEED_DEPTH = 40;
 const REFRESH_PER_TICK = 20;
 const AGENT_RETENTION_SEC = 7 * 86_400;
 const URL_KEY_RE = /^[0-9a-f]{20}$/;
 const MAX_SHOT_BYTES = 5 * 1024 * 1024;
+const FEED_HTTP_METADATA = {
+  contentType: 'application/json',
+  cacheControl: 'public, max-age=60',
+};
 
 function isWebP(buf: ArrayBuffer): boolean {
   if (buf.byteLength < 12) return false;
@@ -134,6 +141,7 @@ async function getStorySeenAt(db: D1Database, ids: number[]): Promise<Map<number
 /* -------------------------------------------------------------------------- */
 
 export interface RunReport {
+  secondaryFeed: HNFeedType;
   scanned: number;
   newStories: number;
   refreshed: number;
@@ -152,7 +160,9 @@ export interface RunReport {
 export async function runOnce(env: Env): Promise<RunReport> {
   const cfg = tuning(env);
   const day = utcDay();
+  const secondaryFeed = SECONDARY_FEEDS[Math.floor(nowSec() / 60) % SECONDARY_FEEDS.length];
   const report: RunReport = {
+    secondaryFeed,
     scanned: 0,
     newStories: 0,
     refreshed: 0,
@@ -169,7 +179,11 @@ export async function runOnce(env: Env): Promise<RunReport> {
 
   report.reclaimed = await reclaimExpiredLeases(env.DB);
 
-  const ids = (await getTopStoryIds()).slice(0, cfg.storyDepth);
+  const [topIds, secondaryIds] = await Promise.all([
+    getFeedStoryIds('top', cfg.storyDepth),
+    getFeedStoryIds(secondaryFeed, SECONDARY_FEED_DEPTH),
+  ]);
+  const ids = [...new Set([...topIds, ...secondaryIds])];
   report.scanned = ids.length;
 
   const known = await getKnownStories(env.DB, ids);
@@ -320,14 +334,19 @@ export async function runOnce(env: Env): Promise<RunReport> {
 
   let orderChanged = false;
   if (report.newStories === 0 && report.backstopped === 0 && !metadataChanged) {
-    const existing = await env.SCREENSHOTS.get('stories.json');
-    if (!existing) {
+    const [existing, topFeedHead] = await Promise.all([
+      env.SCREENSHOTS.get('stories.json'),
+      env.SCREENSHOTS.head('feeds/top.json'),
+    ]);
+    if (!existing || !topFeedHead) {
       orderChanged = true;
     } else {
       try {
         const prev = (await existing.json()) as FrontendStory[];
+        const knownTopIds = topIds.filter((id) => known.has(id));
         orderChanged =
-          prev.length !== knownIds.length || prev.some((s, i) => s.id !== knownIds[i]);
+          prev.length !== knownTopIds.length ||
+          prev.some((s, i) => s.id !== knownTopIds[i]);
       } catch {
         orderChanged = true;
       }
@@ -335,17 +354,23 @@ export async function runOnce(env: Env): Promise<RunReport> {
   }
 
   if (report.newStories > 0 || report.backstopped > 0 || metadataChanged || orderChanged) {
-    await publishStories(env, ids);
+    await publishFeed(env, 'top', topIds);
   }
+  await publishFeed(env, secondaryFeed, secondaryIds);
 
   return report;
 }
 
 /**
- * Rebuild stories.json in front-page order, annotating each story with the R2
- * key of its screenshot so the frontend never has to derive keys itself.
+ * Rebuild a feed's JSON in HN order, annotating each story with the R2 key of
+ * its screenshot so the frontend never has to derive keys itself.
+ * For 'top', publishes both stories.json and feeds/top.json.
  */
-async function publishStories(env: Env, orderedIds: number[]): Promise<void> {
+async function publishFeed(
+  env: Env,
+  feed: HNFeedType,
+  orderedIds: number[]
+): Promise<void> {
   const byId = await getKnownStories(env.DB, orderedIds);
 
   const keys = [
@@ -368,12 +393,17 @@ async function publishStories(env: Env, orderedIds: number[]): Promise<void> {
     }
   }
 
-  await env.SCREENSHOTS.put('stories.json', JSON.stringify(out), {
-    httpMetadata: {
-      contentType: 'application/json',
-      cacheControl: 'public, max-age=60',
-    },
-  });
+  const body = JSON.stringify(out);
+  if (feed === 'top') {
+    await Promise.all([
+      env.SCREENSHOTS.put('stories.json', body, { httpMetadata: FEED_HTTP_METADATA }),
+      env.SCREENSHOTS.put('feeds/top.json', body, { httpMetadata: FEED_HTTP_METADATA }),
+    ]);
+  } else {
+    await env.SCREENSHOTS.put(`feeds/${feed}.json`, body, {
+      httpMetadata: FEED_HTTP_METADATA,
+    });
+  }
 }
 
 /**
@@ -382,8 +412,8 @@ async function publishStories(env: Env, orderedIds: number[]): Promise<void> {
  */
 async function republish(env: Env): Promise<void> {
   const cfg = tuning(env);
-  const ids = (await getTopStoryIds()).slice(0, cfg.storyDepth);
-  await publishStories(env, ids);
+  const ids = await getFeedStoryIds('top', cfg.storyDepth);
+  await publishFeed(env, 'top', ids);
 }
 
 /* -------------------------------------------------------------------------- */

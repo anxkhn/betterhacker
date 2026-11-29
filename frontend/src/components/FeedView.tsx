@@ -9,7 +9,7 @@ import {
   getItem,
   getStoriesFromIds,
 } from "@/hn-api";
-import { R2_STORIES_JSON_URL } from "@/config";
+import { R2_STORIES_JSON_URL, feedJsonUrl } from "@/config";
 import StoryList from "@/components/StoryList";
 import { clarityTag, initClarity } from "@/lib/clarity";
 
@@ -97,14 +97,15 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
       setLoading(true);
       setError(null);
 
-      // stories.json and the feed ranking are independent, so request them
-      // concurrently rather than one after the other.
+      // The pre-cached feed JSON and the live feed ranking are independent, so
+      // request them concurrently rather than one after the other.
+      const jsonUrl = feedJsonUrl(feed);
       const [r2Result, idsResult] = await Promise.allSettled([
-        fetch(R2_STORIES_JSON_URL, {
+        fetch(jsonUrl, {
           cache: 'no-store',
           signal: controller.signal,
         }).then(res => {
-          if (!res.ok) throw new Error(`stories.json responded ${res.status}`);
+          if (!res.ok) throw new Error(`${jsonUrl} responded ${res.status}`);
           return res.json();
         }),
         getFeedStoryIds(feed, controller.signal),
@@ -120,104 +121,70 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
         console.error('Failed to load story IDs:', idsResult.reason);
       }
 
-      if (feed === 'top') {
-        shotByIdRef.current = new Map();
-
-        let stories: HNItem[] = [];
-        let r2Failed = true;
-        if (r2Result.status === 'fulfilled' && Array.isArray(r2Result.value)) {
-          stories = r2Result.value;
-          r2Failed = false;
-        } else {
-          console.log('R2 JSON not available, will use HN API');
-        }
-
-        // Fallback to the HN API if R2 failed or returned empty. Only await the
-        // first batch so initial paint stays fast; the background preloader
-        // hydrates the remaining ranking afterwards.
-        let usedHnFallback = false;
-        if (stories.length === 0 && ids.length > 0) {
-          try {
-            stories = await getStoriesFromIds(
-              ids.slice(0, BATCH_SIZE),
-              controller.signal
-            );
-            usedHnFallback = stories.length > 0;
-          } catch (err) {
-            if (!controller.signal.aborted) {
-              apiFailed = true;
-              console.error('Failed to load stories from HN API:', err);
-            }
-          }
-          if (cancelled) return;
-        }
-
-        if (!r2Failed && stories.length > 0) {
-          initClarity();
-          const isAzure =
-            R2_STORIES_JSON_URL.includes('blob.core.windows.net') ||
-            R2_STORIES_JSON_URL.includes('azure');
-          clarityTag('feed_source', isAzure ? 'azure' : 'r2');
-          clarityTag('feed_type', feed);
-        } else if (usedHnFallback) {
-          initClarity();
-          clarityTag('feed_source', 'hn_api_fallback');
-          clarityTag('feed_type', feed);
-        }
-
-        const uniqueStories = dedupeById(stories);
-        const loadedIds = new Set(uniqueStories.map(s => s.id));
-        const pending = ids.filter(id => !loadedIds.has(id));
-
-        loadedIdsRef.current = loadedIds;
-        apiStoriesRef.current = [];
-        remainingIdsRef.current = pending;
-
-        setR2Stories(uniqueStories);
-        setApiStories([]);
-        setRemainingIds(pending);
-        setPreloadTotal(ids.length > 0 ? ids.length : uniqueStories.length);
-        setPreloading(pending.length > 0);
-        if (uniqueStories.length === 0 && r2Failed && apiFailed) {
-          setError('Could not reach the story feed or the Hacker News API.');
-        }
-        setLoading(false);
-        return;
+      let stories: HNItem[] = [];
+      let r2Failed = true;
+      if (r2Result.status === 'fulfilled' && Array.isArray(r2Result.value)) {
+        stories = r2Result.value;
+        r2Failed = false;
+      } else {
+        console.log(`Feed JSON (${jsonUrl}) not available, will use HN API`);
       }
 
-      // Non-top feeds ('new', 'best', 'ask', 'show', 'jobs'):
-      // Reuse any screenshots already captured in stories.json by story ID.
-      const shotById =
-        r2Result.status === 'fulfilled'
-          ? buildShotMap(r2Result.value)
-          : new Map<number, string>();
+      // Fallback to the HN API if the feed JSON failed or returned empty. Only
+      // await the first batch so initial paint stays fast; the background
+      // preloader hydrates the remaining ranking afterwards. For secondary
+      // feeds, cross-match any screenshots already captured in stories.json.
+      let shotById = new Map<number, string>();
+      let usedHnFallback = false;
+      if (stories.length === 0 && ids.length > 0) {
+        const [fallbackItemsResult, topJsonResult] = await Promise.allSettled([
+          getStoriesFromIds(ids.slice(0, BATCH_SIZE), controller.signal),
+          feed !== 'top'
+            ? fetch(R2_STORIES_JSON_URL, {
+                cache: 'no-store',
+                signal: controller.signal,
+              }).then(res => {
+                if (!res.ok) throw new Error(`stories.json responded ${res.status}`);
+                return res.json();
+              })
+            : Promise.resolve(null),
+        ]);
+        if (cancelled) return;
+
+        if (topJsonResult.status === 'fulfilled' && topJsonResult.value) {
+          shotById = buildShotMap(topJsonResult.value);
+        }
+
+        if (fallbackItemsResult.status === 'fulfilled') {
+          stories = fallbackItemsResult.value.map(item => attachShot(item, shotById));
+          usedHnFallback = stories.length > 0;
+        } else if (!controller.signal.aborted) {
+          apiFailed = true;
+          console.error('Failed to load stories from HN API:', fallbackItemsResult.reason);
+        }
+      }
+
       shotByIdRef.current = shotById;
 
-      let stories: HNItem[] = [];
-      if (ids.length > 0) {
-        try {
-          const initial = await getStoriesFromIds(
-            ids.slice(0, BATCH_SIZE),
-            controller.signal
-          );
-          stories = initial.map(item => attachShot(item, shotById));
-        } catch (err) {
-          if (!controller.signal.aborted) {
-            apiFailed = true;
-            console.error('Failed to load stories from HN API:', err);
-          }
-        }
-        if (cancelled) return;
-      }
-
-      if (stories.length > 0) {
+      if (!r2Failed && stories.length > 0) {
         initClarity();
+        const isAzure =
+          jsonUrl.startsWith('/') ||
+          jsonUrl.includes('blob.core.windows.net') ||
+          jsonUrl.includes('azure');
+        clarityTag('feed_source', isAzure ? 'azure' : 'r2');
+        clarityTag('feed_type', feed);
+      } else if (usedHnFallback) {
+        initClarity();
+        clarityTag('feed_source', 'hn_api_fallback');
         clarityTag('feed_type', feed);
       }
 
       const uniqueStories = dedupeById(stories);
       const loadedIds = new Set(uniqueStories.map(s => s.id));
-      const pending = ids.slice(BATCH_SIZE).filter(id => !loadedIds.has(id));
+      const pending = (usedHnFallback ? ids.slice(BATCH_SIZE) : ids).filter(
+        id => !loadedIds.has(id)
+      );
 
       loadedIdsRef.current = loadedIds;
       apiStoriesRef.current = [];
@@ -228,7 +195,7 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
       setRemainingIds(pending);
       setPreloadTotal(ids.length > 0 ? ids.length : uniqueStories.length);
       setPreloading(pending.length > 0);
-      if (uniqueStories.length === 0 && apiFailed) {
+      if (uniqueStories.length === 0 && r2Failed && apiFailed) {
         setError('Could not reach the story feed or the Hacker News API.');
       }
       setLoading(false);
@@ -428,17 +395,18 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
     setReloadKey(key => key + 1);
   }, []);
 
-  // stories.json is republished whenever a capture completes, so re-read it
-  // periodically on the top feed. Without this, screenshots finished after
-  // page load never appear until a manual reload. Cheap: edge-cached for 60s.
+  // Feed JSON snapshots are republished whenever a capture completes, so
+  // re-read the active feed periodically. Without this, screenshots finished
+  // after page load never appear until a manual reload. Cheap: edge-cached for 60s.
   useEffect(() => {
-    if (loading || feed !== 'top') return;
+    if (loading) return;
     let cancelled = false;
+    const jsonUrl = feedJsonUrl(feed);
 
     const id = window.setInterval(async () => {
       if (document.hidden) return;
       try {
-        const res = await fetch(R2_STORIES_JSON_URL, { cache: 'no-store' });
+        const res = await fetch(jsonUrl, { cache: 'no-store' });
         if (!res.ok) return;
         const fresh = await res.json();
         if (cancelled || !Array.isArray(fresh) || fresh.length === 0) return;

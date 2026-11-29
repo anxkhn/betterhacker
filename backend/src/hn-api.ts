@@ -1,11 +1,23 @@
+export const HN_FEEDS = ['top', 'new', 'best', 'ask', 'show', 'jobs'] as const;
+export type HNFeedType = (typeof HN_FEEDS)[number];
+
+const FEED_ENDPOINTS: Record<HNFeedType, string> = {
+  top: 'topstories.json',
+  new: 'newstories.json',
+  best: 'beststories.json',
+  ask: 'askstories.json',
+  show: 'showstories.json',
+  jobs: 'jobstories.json',
+};
+
 export interface HNStory {
   id: number;
   title: string;
   url?: string;
-  score: number;
+  score?: number;
   by: string;
   time: number;
-  descendants: number;
+  descendants?: number;
   type: string;
   deleted?: boolean;
   dead?: boolean;
@@ -34,12 +46,21 @@ const HN_API_BASE = 'https://hacker-news.firebaseio.com/v0';
  */
 const CONNECTION_LIMIT = 6;
 
-export async function getTopStoryIds(): Promise<number[]> {
-  const res = await fetch(`${HN_API_BASE}/topstories.json`, {
+export async function getFeedStoryIds(
+  feed: HNFeedType,
+  limit?: number
+): Promise<number[]> {
+  const endpoint = FEED_ENDPOINTS[feed];
+  const res = await fetch(`${HN_API_BASE}/${endpoint}`, {
     cf: { cacheTtl: 30, cacheEverything: true },
   });
-  if (!res.ok) throw new Error(`topstories: ${res.status} ${res.statusText}`);
-  return (await res.json()) as number[];
+  if (!res.ok) throw new Error(`${endpoint}: ${res.status} ${res.statusText}`);
+  const ids = (await res.json()) as number[];
+  return limit !== undefined ? ids.slice(0, limit) : ids;
+}
+
+export async function getTopStoryIds(): Promise<number[]> {
+  return getFeedStoryIds('top');
 }
 
 async function getStory(id: number): Promise<HNStory | null> {
@@ -49,7 +70,14 @@ async function getStory(id: number): Promise<HNStory | null> {
     });
     if (!res.ok) return null;
     const story = (await res.json()) as HNStory | null;
-    if (!story || story.type !== 'story' || story.deleted || story.dead) return null;
+    if (
+      !story ||
+      (story.type !== 'story' && story.type !== 'job') ||
+      story.deleted ||
+      story.dead
+    ) {
+      return null;
+    }
     return story;
   } catch {
     return null;
@@ -111,7 +139,7 @@ export function toFrontendStory(story: HNStory): Omit<FrontendStory, 'shot'> {
     url: parsed.href,
     domain: parsed.hostname.replace(/^www\./, ''),
     points: story.score ?? 0,
-    user: story.by,
+    user: story.by ?? '',
     time: story.time,
     time_ago: timeAgo(story.time),
     comments_count: story.descendants ?? 0,
