@@ -8,9 +8,10 @@ import { fileURLToPath } from 'node:url';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const staticRoot = path.join(repo, 'frontend/out');
-const dataRoot = path.resolve(process.env.BETTERHACKER_DATA || path.join(root, 'data'));
+const dataRoot = path.resolve(process.env.BETTERHACKER_DATA || path.join(repo, 'data'));
 const port = Number(process.env.PORT || 8792);
 const maxAge = 15 * 60;
+const validFeeds = new Set(['top', 'new', 'best', 'ask', 'show', 'jobs']);
 const mime = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
@@ -173,6 +174,25 @@ function status({ data, stat }, captures = {}, failedDomains = {}) {
       });
     }
   }
+  const feedsCoverage = Object.fromEntries(Object.entries(data.feeds).map(([name, items]) => {
+    const valid = Array.isArray(items)
+      ? items
+          .filter(item => Number.isSafeInteger(item?.id) && item.id > 0)
+          .map((item, index) => ({ item, rank: Number.isFinite(item.rank) ? item.rank : index + 1 }))
+          .sort((a, b) => a.rank - b.rank)
+      : [];
+    let feedCaptured = 0;
+    let feedTop30Captured = 0;
+    for (let index = 0; index < valid.length; index++) {
+      const { item } = valid[index];
+      const rawEntry = captures[String(item.id)];
+      if (rawEntry && item.url && rawEntry.url === item.url && rawEntry.captured_at) {
+        feedCaptured++;
+        if (index < 30) feedTop30Captured++;
+      }
+    }
+    return [name, { total: valid.length, captured: feedCaptured, top_30_captured: feedTop30Captured }];
+  }));
   const topFailedDomains = Object.values(failedDomains)
     .filter(item => item && typeof item.domain === 'string' && typeof item.total_failures === 'number')
     .sort((a, b) => b.total_failures - a.total_failures)
@@ -193,6 +213,7 @@ function status({ data, stat }, captures = {}, failedDomains = {}) {
       failed,
       by_error_code: byErrorCode,
     },
+    feeds_coverage: feedsCoverage,
     missing_previews: missingPreviews,
     top_failed_domains: topFailedDomains,
   };
@@ -206,7 +227,7 @@ function story(item, captures) {
   return {
     id: item.id, title: item.title, points: item.score || 0, user: item.by || '',
     time: item.time, time_ago: `${amount} ${unit}${amount === 1 ? '' : 's'} ago`,
-    comments_count: item.descendants || 0, type: 'story', url,
+    comments_count: item.descendants || 0, type: item.type === 'job' ? 'job' : 'story', url,
     domain: new URL(url).hostname.replace(/^www\./, ''),
     shot: captures[String(item.id)]?.captured_at && captures[String(item.id)]?.url === item.url
       ? `screenshots/${item.id}.webp?v=${encodeURIComponent(captures[String(item.id)].captured_at)}` : null,
@@ -266,6 +287,29 @@ const server = createServer(async (req, res) => {
       return send(req, res, 400, 'Invalid path\n');
     }
     pathname = path.posix.normalize(pathname);
+    if (pathname.startsWith('/feeds/')) {
+      const match = /^\/feeds\/([a-z]+)\.json$/.exec(pathname);
+      if (!match || !validFeeds.has(match[1])) return send(req, res, 404, 'Not found\n');
+      try {
+        const current = await snapshot();
+        let captures = {};
+        try {
+          captures = JSON.parse((await readBounded(dataRoot, 'screenshot-cache.json', 4 * 1024 * 1024)).text);
+        } catch (error) {
+          if (error?.code !== 'ENOENT') {
+            console.warn(`Failed to load screenshot-cache.json: ${error?.code || error?.name || 'Error'}: ${error?.message || error}`);
+          }
+        }
+        const feedItems = Array.isArray(current.data.feeds?.[match[1]]) ? current.data.feeds[match[1]] : [];
+        const body = feedItems
+          .slice(0, 500)
+          .filter(item => Number.isSafeInteger(item?.id) && item.id > 0)
+          .map(item => story(item, captures));
+        return send(req, res, 200, JSON.stringify(body), mime['.json']);
+      } catch {
+        return send(req, res, 503, JSON.stringify({ ok: false, fresh: false, error: 'Snapshot unavailable' }), mime['.json']);
+      }
+    }
     if (['/stories.json', '/healthz', '/api/status'].includes(pathname)) {
       try {
         const current = await snapshot();
