@@ -65,7 +65,7 @@ try {
   const items = JSON.parse(stories.body);
   const dataRoot = process.env.BETTERHACKER_DATA || '/home/hermes/betterhacker.news/data';
   const snapshot = JSON.parse(await readFile(`${dataRoot}/current.json`, 'utf8'));
-  assert.equal(items.length, Math.min(100, snapshot.feeds.top.length));
+  assert.equal(items.length, Math.min(500, snapshot.feeds.top.length));
   assert.deepEqual(Object.keys(items[0]).sort(), ['id', 'title', 'points', 'user', 'time', 'time_ago', 'comments_count', 'type', 'url', 'domain', 'shot'].sort());
   assert.equal(items[0].id, snapshot.feeds.top[0].id);
   assert.equal(items[0].points, snapshot.feeds.top[0].score);

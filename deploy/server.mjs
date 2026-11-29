@@ -272,7 +272,7 @@ const server = createServer(async (req, res) => {
         }
         const health = status(current, captures);
         const body = pathname === '/stories.json'
-          ? current.data.feeds.top.slice(0, 100).filter(item => Number.isSafeInteger(item.id) && item.id > 0).map(item => story(item, captures))
+          ? current.data.feeds.top.slice(0, 500).filter(item => Number.isSafeInteger(item.id) && item.id > 0).map(item => story(item, captures))
           : health;
         return send(req, res, pathname === '/stories.json' || health.ok ? 200 : 503,
           JSON.stringify(body), mime['.json']);
