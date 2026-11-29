@@ -59,14 +59,20 @@ try {
   const items = JSON.parse(stories.body);
   const dataRoot = process.env.BETTERHACKER_DATA || '/home/hermes/betterhacker.news/data';
   const snapshot = JSON.parse(await readFile(`${dataRoot}/current.json`, 'utf8'));
-  assert.equal(items.length, Math.min(40, snapshot.feeds.top.length));
+  assert.equal(items.length, Math.min(100, snapshot.feeds.top.length));
   assert.deepEqual(Object.keys(items[0]).sort(), ['id', 'title', 'points', 'user', 'time', 'time_ago', 'comments_count', 'type', 'url', 'domain', 'shot'].sort());
   assert.equal(items[0].id, snapshot.feeds.top[0].id);
   assert.equal(items[0].points, snapshot.feeds.top[0].score);
-  assert.equal(items[0].shot, `${items[0].id}.webp`);
-  const preview = await get(`/previews/${items[0].shot}`);
-  assert.ok([200, 404].includes(preview.code));
-  if (preview.code === 200) assert.equal(preview.headers['content-type'], 'image/webp');
+  for (const item of items) {
+    assert.ok(item.shot === null || /^screenshots\/[0-9]+\.webp\?v=/.test(item.shot));
+  }
+  const captured = items.find(item => item.shot);
+  if (captured) {
+    const preview = await get(`/previews/${captured.shot}`);
+    assert.equal(preview.code, 200);
+    assert.equal(preview.headers['content-type'], 'image/webp');
+  }
+  assert.equal((await get(`/previews/${items[0].id}.webp`)).code, 404);
   for (const route of ['/healthz', '/api/status']) {
     const response = await get(route);
     const status = JSON.parse(response.body);

@@ -285,13 +285,14 @@ All routes accept GET and HEAD only:
   snapshot order. Fields are `id`, `title`, `points`, `user`, `time`, `time_ago`,
   `comments_count`, `type`, `url`, `domain`, and `shot`. `score`, `by`, and
   `descendants` map to `points`, `user`, and `comments_count`. `type` is `story`,
-  and `shot` is `<id>.webp`. Missing or non-HTTP story URLs fall back to the HN
+   and `shot` is `screenshots/<id>.webp?v=<capture-time>` only after a real
+   webpage capture succeeds. Otherwise it is null. Missing or non-HTTP story URLs fall back to the HN
   discussion URL. The frontend can fetch additional stories directly from HN.
-- `/previews/<numeric-id>.webp` streams `media/<numeric-id>.webp`. Missing images
+- `/previews/screenshots/<numeric-id>.webp` streams `screenshots/<numeric-id>.webp`. Missing images
   return 404, including stories beyond the snapshot that have no local preview.
 - `/healthz` and `/api/status` return the same JSON with `ok`, `fresh`,
   `generated_at`, `age_seconds`, `max_age_seconds`, `snapshot_mtime`, `feeds`,
-  and `thumbnail_stats`. Each feed has `generated_at`, `age_seconds`, and
+   `thumbnail_stats`, and actual screenshot ready/total counts. Each feed has `generated_at`, `age_seconds`, and
   `count`. Both snapshot and top-feed stamps must be at most 900 seconds old,
   and the top feed must contain stories, for HTTP 200. Otherwise these routes
   return 503. Unreadable or invalid snapshots return 503 on all data routes;

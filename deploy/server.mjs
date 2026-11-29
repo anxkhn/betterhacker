@@ -126,7 +126,7 @@ function status({ data, stat }) {
   };
 }
 
-function story(item) {
+function story(item, captures) {
   const seconds = Math.max(0, Math.floor(Date.now() / 1000 - item.time));
   const [amount, unit] = seconds < 3600 ? [Math.floor(seconds / 60), 'minute']
     : seconds < 86400 ? [Math.floor(seconds / 3600), 'hour'] : [Math.floor(seconds / 86400), 'day'];
@@ -139,7 +139,9 @@ function story(item) {
     id: item.id, title: item.title, points: item.score || 0, user: item.by || '',
     time: item.time, time_ago: `${amount} ${unit}${amount === 1 ? '' : 's'} ago`,
     comments_count: item.descendants || 0, type: 'story', url,
-    domain: new URL(url).hostname.replace(/^www\./, ''), shot: `${item.id}.webp`,
+    domain: new URL(url).hostname.replace(/^www\./, ''),
+    shot: captures[String(item.id)]?.captured_at && captures[String(item.id)]?.url === item.url
+      ? `screenshots/${item.id}.webp?v=${encodeURIComponent(captures[String(item.id)].captured_at)}` : null,
   };
 }
 
@@ -181,8 +183,13 @@ const server = createServer(async (req, res) => {
       try {
         const current = await snapshot();
         const health = status(current);
+        let captures = {};
+        try {
+          captures = JSON.parse((await readBounded(dataRoot, 'screenshot-cache.json', 1024 * 1024)).text);
+        } catch {}
+        health.screenshots = { ready: current.data.feeds.top.filter(item => captures[String(item.id)]?.captured_at && captures[String(item.id)]?.url === item.url).length, total: current.data.feeds.top.length };
         const body = pathname === '/stories.json'
-          ? current.data.feeds.top.slice(0, 40).filter(item => Number.isSafeInteger(item.id) && item.id > 0).map(story)
+          ? current.data.feeds.top.slice(0, 100).filter(item => Number.isSafeInteger(item.id) && item.id > 0).map(item => story(item, captures))
           : health;
         return send(req, res, pathname === '/stories.json' || health.ok ? 200 : 503,
           JSON.stringify(body), mime['.json']);
@@ -191,9 +198,9 @@ const server = createServer(async (req, res) => {
       }
     }
     if (pathname.startsWith('/previews/')) {
-      const match = /^\/previews\/([0-9]+)\.webp$/.exec(pathname);
+      const match = /^\/previews\/screenshots\/([0-9]+)\.webp$/.exec(pathname);
       if (!match) return send(req, res, 404, 'Not found\n');
-      return await serveFile(req, res, dataRoot, `media/${match[1]}.webp`, 'no-cache');
+      return await serveFile(req, res, dataRoot, `screenshots/${match[1]}.webp`, 'no-cache');
     }
     const relative = pathname.slice(1);
     const candidates = pathname.endsWith('/') ? [`${relative}index.html`]
