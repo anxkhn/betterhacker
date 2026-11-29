@@ -88,9 +88,11 @@ if (await realpath(staticRoot) !== staticRoot || await realpath(dataRoot) !== da
 }
 const csp = [
   "default-src 'none'",
-  `script-src 'self' ${[...await inlineHashes()].join(' ')}`,
-  "style-src 'self' 'unsafe-inline'", "img-src 'self' data:", "font-src 'self'",
-  "connect-src 'self' https://hacker-news.firebaseio.com",
+  `script-src 'self' 'wasm-unsafe-eval' https://*.clarity.ms https://www.clarity.ms https://scripts.clarity.ms https://c.bing.com ${[...await inlineHashes()].join(' ')}`,
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: https://*.clarity.ms https://www.clarity.ms https://c.bing.com https://*.bing.com",
+  "font-src 'self'",
+  "connect-src 'self' https://hacker-news.firebaseio.com https://*.clarity.ms https://www.clarity.ms https://c.bing.com https://*.bing.com",
   "manifest-src 'self'", "base-uri 'none'", "form-action https://hn.algolia.com", "frame-ancestors 'none'",
 ].join('; ');
 

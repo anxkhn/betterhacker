@@ -6,8 +6,14 @@ import Image from 'next/image';
 import { Triangle } from 'lucide-react';
 import { R2_BUCKET_URL } from '@/config';
 import type { HNItem } from '@/hn-api';
+import { clarityEvent, clarityTag } from '@/lib/clarity';
 import type { MobileViewMode } from './Header';
 import styles from './NewsItem.module.css';
+
+export type LightboxTrigger =
+  | 'desktop_preview_btn'
+  | 'mobile_inline_preview'
+  | 'mobile_compact_thumb';
 
 export interface NewsItemProps {
   item: HNItem;
@@ -19,7 +25,8 @@ export interface NewsItemProps {
   onOpenLightbox: (
     id: number,
     triggerEl: HTMLButtonElement | null,
-    instant: boolean
+    instant: boolean,
+    trigger: LightboxTrigger
   ) => void;
 }
 
@@ -63,8 +70,11 @@ function NewsItemComponent({
     onHoverLeave(item.id);
   };
 
-  const handleOpenPreview = (e: React.MouseEvent<HTMLButtonElement>) => {
-    onOpenLightbox(item.id, e.currentTarget, e.detail === 0);
+  const handleOpenPreview = (
+    e: React.MouseEvent<HTMLButtonElement>,
+    trigger: LightboxTrigger
+  ) => {
+    onOpenLightbox(item.id, e.currentTarget, e.detail === 0, trigger);
   };
 
   return (
@@ -84,6 +94,10 @@ function NewsItemComponent({
               className={styles.title}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => {
+                clarityTag('last_opened_domain', domain);
+                clarityEvent('story_open');
+              }}
             >
               {item.title}
             </Link>
@@ -104,6 +118,7 @@ function NewsItemComponent({
               className={styles.metaLink}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => clarityEvent('user_profile_open')}
             >
               {user}
             </Link>
@@ -116,6 +131,7 @@ function NewsItemComponent({
             className={styles.metaLink}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={() => clarityEvent('comments_open')}
           >
             {comments} {comments === 1 ? 'comment' : 'comments'}
           </Link>
@@ -124,7 +140,7 @@ function NewsItemComponent({
               type="button"
               className={styles.desktopPreviewBtn}
               aria-label={`Open screenshot preview for ${item.title}`}
-              onClick={handleOpenPreview}
+              onClick={(e) => handleOpenPreview(e, 'desktop_preview_btn')}
             >
               Preview
             </button>
@@ -137,7 +153,7 @@ function NewsItemComponent({
             className={styles.inlinePreview}
             data-loaded={thumbLoaded || undefined}
             aria-label={`Show page preview: ${item.title}`}
-            onClick={handleOpenPreview}
+            onClick={(e) => handleOpenPreview(e, 'mobile_inline_preview')}
           >
             <Image
               src={shotUrl}
@@ -162,7 +178,7 @@ function NewsItemComponent({
           className={styles.compactThumb}
           data-loaded={thumbLoaded || undefined}
           aria-label={`Show page preview: ${item.title}`}
-          onClick={handleOpenPreview}
+          onClick={(e) => handleOpenPreview(e, 'mobile_compact_thumb')}
         >
           <Image
             src={shotUrl}

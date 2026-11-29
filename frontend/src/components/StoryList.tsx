@@ -14,11 +14,12 @@ import Image from "next/image";
 import { X } from "lucide-react";
 import { useIntersectionObserver } from "../hooks/useIntersectionObserver";
 import { usePrefetchImages } from "../hooks/usePrefetchImages";
-import NewsItem from "./NewsItem";
+import NewsItem, { type LightboxTrigger } from "./NewsItem";
 import type { MobileViewMode } from "./Header";
 import { HNItem } from "../hn-api";
 import { R2_BUCKET_URL } from "@/config";
 import { shotKeyForUrl } from "@/shot-key";
+import { clarityEvent, clarityTag, clarityUpgrade } from "@/lib/clarity";
 import pageStyles from "../app/page.module.css";
 import styles from "./StoryList.module.css";
 
@@ -34,6 +35,7 @@ interface StoryListProps {
 
 const BATCH_SIZE = 30;
 const PREFETCH_MARGIN = 10; // Ask for more once this close to the end
+const SCROLL_MILESTONES = [25, 50, 100, 250] as const;
 
 const PREVIEW_W = 400;
 const PREVIEW_H = 225;
@@ -206,6 +208,20 @@ export default function StoryList({
     () => allItems.slice(0, visibleCount),
     [allItems, visibleCount]
   );
+
+  const firedMilestonesRef = useRef<Set<number>>(new Set());
+  useEffect(() => {
+    const rendered = visibleItems.length;
+    for (const milestone of SCROLL_MILESTONES) {
+      if (rendered >= milestone && !firedMilestonesRef.current.has(milestone)) {
+        firedMilestonesRef.current.add(milestone);
+        clarityEvent(`scroll_milestone_${milestone}`);
+        if (milestone === 50) {
+          clarityUpgrade("deep_scroll_session");
+        }
+      }
+    }
+  }, [visibleItems.length]);
   const shotKeys = useMemo(
     () => allItems.map((s) => s.shot).filter((k): k is string => !!k),
     [allItems]
@@ -242,6 +258,8 @@ export default function StoryList({
   const closeGraceTimerRef = useRef<number | null>(null);
   const unmountTimerRef = useRef<number | null>(null);
   const rowSwitchUntilRef = useRef<number>(0);
+  const shownHoverIdsRef = useRef<Set<number>>(new Set());
+  const missingHoverIdsRef = useRef<Set<number>>(new Set());
 
   const clearPreviewTimers = useCallback(() => {
     if (closeGraceTimerRef.current !== null) {
@@ -300,6 +318,14 @@ export default function StoryList({
   }
   const effectiveHoverStatus =
     derivedResolvedForHovered && !activeHoverKey ? "missing" : hoverStatus;
+
+  useEffect(() => {
+    if (!displayItem || effectiveHoverStatus !== "missing") return;
+    if (!missingHoverIdsRef.current.has(displayItem.id)) {
+      missingHoverIdsRef.current.add(displayItem.id);
+      clarityEvent("hover_preview_missing");
+    }
+  }, [displayItem, effectiveHoverStatus]);
 
   useEffect(() => {
     if (!displayItem || effectiveHoverStatus !== "loading") return;
@@ -426,11 +452,18 @@ export default function StoryList({
     activeLightboxIndex >= 0 ? shotStories[activeLightboxIndex] : null;
 
   const handleOpenLightbox = useCallback(
-    (id: number, triggerEl: HTMLButtonElement | null, instant: boolean) => {
+    (
+      id: number,
+      triggerEl: HTMLButtonElement | null,
+      instant: boolean,
+      trigger: LightboxTrigger
+    ) => {
       returnFocusRef.current = triggerEl;
       instantOpenRef.current = instant;
       setZoomed(false);
       setLightboxId(id);
+      clarityTag("lightbox_trigger", trigger);
+      clarityEvent("lightbox_open");
     },
     []
   );
@@ -459,6 +492,7 @@ export default function StoryList({
   const setZoom = (next: boolean, px?: number, py?: number) => {
     const el = shotScrollRef.current;
     if (next === zoomed || !el) return;
+    clarityEvent(next ? "lightbox_zoom_in" : "lightbox_zoom_out");
     if (el.scrollWidth <= 0 || el.scrollHeight <= 0) {
       setZoomed(next);
       return;
@@ -478,6 +512,7 @@ export default function StoryList({
     if (activeLightboxIndex < 0) return;
     const nextIndex = activeLightboxIndex + delta;
     if (nextIndex < 0 || nextIndex >= shotStories.length) return;
+    clarityEvent(delta > 0 ? "lightbox_swipe_next" : "lightbox_swipe_prev");
     zoomAnchor.current = null;
     setZoomed(false);
     setLightboxId(shotStories[nextIndex].item.id);
@@ -500,7 +535,7 @@ export default function StoryList({
 
   return (
     <>
-      <ol className={styles.list}>
+      <ol className={styles.list} data-clarity-unmask="true">
         {visibleItems.map((item, index) => (
           <NewsItem
             key={item.id}
@@ -561,6 +596,13 @@ export default function StoryList({
                     onLoad={() => {
                       setHoverStatus("ready");
                       setLastReadyPath(hoverThumbnailPath);
+                      if (
+                        displayItem &&
+                        !shownHoverIdsRef.current.has(displayItem.id)
+                      ) {
+                        shownHoverIdsRef.current.add(displayItem.id);
+                        clarityEvent("hover_preview_shown");
+                      }
                     }}
                     onError={() => setHoverStatus("missing")}
                     data-state={effectiveHoverStatus}
@@ -734,6 +776,7 @@ export default function StoryList({
                 target="_blank"
                 rel="noopener noreferrer"
                 className={styles.shotDialogLink}
+                onClick={() => clarityEvent("lightbox_open_article")}
               >
                 Article
               </a>
@@ -742,6 +785,7 @@ export default function StoryList({
                 target="_blank"
                 rel="noopener noreferrer"
                 className={styles.shotDialogLink}
+                onClick={() => clarityEvent("lightbox_open_comments")}
               >
                 Comments
               </a>

@@ -3,6 +3,7 @@ import { JetBrains_Mono, Google_Sans_Flex } from "next/font/google";
 import "./globals.css";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
+import EngagementToast from "@/components/EngagementToast";
 import styles from "./layout.module.css";
 import { R2_BUCKET_URL, SITE_DESCRIPTION, SITE_NAME, SITE_URL } from "@/config";
 
@@ -118,6 +119,7 @@ export default function RootLayout({
           {children}
         </main>
         <Footer />
+        <EngagementToast />
       </body>
     </html>
   );

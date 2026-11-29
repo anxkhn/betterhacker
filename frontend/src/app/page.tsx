@@ -5,6 +5,7 @@ import styles from "./page.module.css";
 import { HNItem, getTopStoryIds, getItem, getStoriesFromIds } from "@/hn-api";
 import { R2_STORIES_JSON_URL } from "@/config";
 import StoryList from "@/components/StoryList";
+import { clarityTag, initClarity } from "@/lib/clarity";
 
 const BATCH_SIZE = 30;
 const WAVE_SIZE = 25;
@@ -86,14 +87,27 @@ export default function Home() {
       // Fallback to the HN API if R2 failed or returned empty. Only await the
       // first batch so initial paint stays fast; the background preloader
       // hydrates the remaining ranking afterwards.
+      let usedHnFallback = false;
       if (stories.length === 0 && ids.length > 0) {
         try {
           stories = await getStoriesFromIds(ids.slice(0, BATCH_SIZE));
+          usedHnFallback = stories.length > 0;
         } catch (err) {
           apiFailed = true;
           console.error('Failed to load stories from HN API:', err);
         }
         if (cancelled) return;
+      }
+
+      if (!r2Failed && stories.length > 0) {
+        initClarity();
+        const isAzure =
+          R2_STORIES_JSON_URL.includes('blob.core.windows.net') ||
+          R2_STORIES_JSON_URL.includes('azure');
+        clarityTag('feed_source', isAzure ? 'azure' : 'r2');
+      } else if (usedHnFallback) {
+        initClarity();
+        clarityTag('feed_source', 'hn_api_fallback');
       }
 
       const uniqueStories = dedupeById(stories);

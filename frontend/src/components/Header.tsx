@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Terminal, Search, X, Image as ImageIcon, List } from 'lucide-react';
 import styles from './Header.module.css';
 import { SITE_NAME } from '@/config';
+import { clarityEvent, clarityTag } from '@/lib/clarity';
 
 export type MobileViewMode = 'previews' | 'compact';
 
@@ -62,6 +63,10 @@ export default function Header() {
       // Storage unavailable (private browsing or quota); still notify listeners.
     }
     window.dispatchEvent(new CustomEvent(VIEW_CHANGE_EVENT, { detail: next }));
+    clarityEvent(
+      next === 'previews' ? 'view_toggle_previews' : 'view_toggle_compact'
+    );
+    clarityTag('mobile_view', next);
   };
 
   useEffect(() => {
@@ -71,7 +76,7 @@ export default function Header() {
   }, [searchOpen]);
 
   return (
-    <header className={styles.header}>
+    <header className={styles.header} data-clarity-unmask="true">
       <div className={styles.container}>
         <Link href="/" className={styles.logoLink}>
           <div className={styles.logoIcon} aria-hidden="true">
@@ -90,6 +95,10 @@ export default function Header() {
               target="_blank"
               rel="noopener noreferrer"
               className={styles.navLink}
+              onClick={() => {
+                clarityTag('nav_section', label);
+                clarityEvent('nav_section_click');
+              }}
             >
               {label}
             </a>
@@ -132,7 +141,10 @@ export default function Header() {
             aria-label={searchOpen ? 'Close search' : 'Open search'}
             aria-expanded={searchOpen}
             aria-controls="mobile-search-bar"
-            onClick={() => setSearchOpen((prev) => !prev)}
+            onClick={() => {
+              clarityEvent('mobile_search_toggle');
+              setSearchOpen((prev) => !prev);
+            }}
           >
             {searchOpen ? (
               <X size={18} aria-hidden="true" />
@@ -147,6 +159,8 @@ export default function Header() {
             method="get"
             target="_blank"
             rel="noopener noreferrer"
+            data-clarity-mask="true"
+            onSubmit={() => clarityEvent('search_submit_header')}
           >
             <Search size={14} className={styles.searchIcon} aria-hidden="true" />
             <input
@@ -164,6 +178,7 @@ export default function Header() {
             href="https://news.ycombinator.com/login"
             target="_blank"
             rel="noopener noreferrer"
+            onClick={() => clarityEvent('login_click')}
           >
             <Terminal size={14} aria-hidden="true" />
             <span>Login</span>
@@ -179,6 +194,8 @@ export default function Header() {
             method="get"
             target="_blank"
             rel="noopener noreferrer"
+            data-clarity-mask="true"
+            onSubmit={() => clarityEvent('search_submit_header')}
           >
             <Search size={16} className={styles.searchIcon} aria-hidden="true" />
             <input

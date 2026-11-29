@@ -1,4 +1,7 @@
+"use client";
+
 import styles from './Footer.module.css';
+import { clarityEvent } from '@/lib/clarity';
 
 const LINKS = [
   { label: 'Guidelines', href: 'https://news.ycombinator.com/newsguidelines.html' },
@@ -34,6 +37,8 @@ export default function Footer() {
           method="get"
           target="_blank"
           rel="noopener noreferrer"
+          data-clarity-mask="true"
+          onSubmit={() => clarityEvent('search_submit_footer')}
         >
           <label className={styles.label} htmlFor="footer-search">Search:</label>
           <input
@@ -50,6 +55,7 @@ export default function Footer() {
             target="_blank"
             rel="noopener noreferrer"
             className={styles.link}
+            onClick={() => clarityEvent('footer_labs_click')}
           >
             labs.anaskhan.me
           </a>
@@ -66,6 +72,7 @@ export default function Footer() {
             target="_blank"
             rel="noopener noreferrer"
             className={styles.link}
+            onClick={() => clarityEvent('footer_github_click')}
           >
             github
           </a>
