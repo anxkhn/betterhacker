@@ -54,8 +54,8 @@
 
 .previewFrame {
   position: relative;
-  width: 400px;
-  height: 225px;
+  width: var(--preview-w, 400px);
+  height: var(--preview-h, 225px);
   background: var(--bg-secondary);
   border-radius: 15px;
   corner-shape: squircle;
@@ -67,8 +67,8 @@
   inset: 0;
   z-index: 0;
   display: block;
-  width: 400px;
-  height: 225px;
+  width: var(--preview-w, 400px);
+  height: var(--preview-h, 225px);
   object-fit: cover;
   object-position: top;
 }
@@ -77,8 +77,8 @@
   position: relative;
   z-index: 1;
   display: block;
-  width: 400px;
-  height: 225px;
+  width: var(--preview-w, 400px);
+  height: var(--preview-h, 225px);
   object-fit: cover;
   object-position: top;
   opacity: 0;

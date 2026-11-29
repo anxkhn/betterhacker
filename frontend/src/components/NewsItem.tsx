@@ -7,7 +7,7 @@ import { Triangle } from 'lucide-react';
 import { R2_BUCKET_URL } from '@/config';
 import type { HNItem } from '@/hn-api';
 import { clarityEvent, clarityTag } from '@/lib/clarity';
-import type { MobileViewMode } from './Header';
+import type { FeedDensity, MobileViewMode } from '@/lib/settings';
 import styles from './NewsItem.module.css';
 
 export type LightboxTrigger =
@@ -19,6 +19,9 @@ export interface NewsItemProps {
   item: HNItem;
   rank: number;
   mobileView: MobileViewMode;
+  density: FeedDensity;
+  dimVisited: boolean;
+  openInNewTab: boolean;
   onHoverEnter: (item: HNItem, e: React.PointerEvent<HTMLLIElement>) => void;
   onHoverMove: (id: number, e: React.PointerEvent<HTMLLIElement>) => void;
   onHoverLeave: (id: number) => void;
@@ -34,6 +37,9 @@ function NewsItemComponent({
   item,
   rank,
   mobileView,
+  density,
+  dimVisited,
+  openInNewTab,
   onHoverEnter,
   onHoverMove,
   onHoverLeave,
@@ -54,6 +60,8 @@ function NewsItemComponent({
 
   const commentsUrl = `https://news.ycombinator.com/item?id=${item.id}`;
   const userUrl = `https://news.ycombinator.com/user?id=${encodeURIComponent(user)}`;
+  const linkTarget = openInNewTab ? '_blank' : undefined;
+  const linkRel = openInNewTab ? 'noopener noreferrer' : undefined;
 
   const handlePointerEnter = (e: React.PointerEvent<HTMLLIElement>) => {
     if (e.pointerType !== 'mouse') return;
@@ -80,6 +88,8 @@ function NewsItemComponent({
   return (
     <li
       className={styles.item}
+      data-density={density}
+      data-dim-visited={String(dimVisited)}
       onPointerEnter={handlePointerEnter}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
@@ -92,8 +102,8 @@ function NewsItemComponent({
             <Link
               href={url}
               className={styles.title}
-              target="_blank"
-              rel="noopener noreferrer"
+              target={linkTarget}
+              rel={linkRel}
               onClick={() => {
                 clarityTag('last_opened_domain', domain);
                 clarityEvent('story_open');
@@ -116,8 +126,8 @@ function NewsItemComponent({
             <Link
               href={userUrl}
               className={styles.metaLink}
-              target="_blank"
-              rel="noopener noreferrer"
+              target={linkTarget}
+              rel={linkRel}
               onClick={() => clarityEvent('user_profile_open')}
             >
               {user}
@@ -129,8 +139,8 @@ function NewsItemComponent({
           <Link
             href={commentsUrl}
             className={styles.metaLink}
-            target="_blank"
-            rel="noopener noreferrer"
+            target={linkTarget}
+            rel={linkRel}
             onClick={() => clarityEvent('comments_open')}
           >
             {comments} {comments === 1 ? 'comment' : 'comments'}

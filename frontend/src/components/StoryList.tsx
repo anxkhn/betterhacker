@@ -15,7 +15,7 @@ import { X } from "lucide-react";
 import { useIntersectionObserver } from "../hooks/useIntersectionObserver";
 import { usePrefetchImages } from "../hooks/usePrefetchImages";
 import NewsItem, { type LightboxTrigger } from "./NewsItem";
-import type { MobileViewMode } from "./Header";
+import { PREVIEW_DIMENSIONS, useSettings } from "@/lib/settings";
 import { HNItem } from "../hn-api";
 import { R2_BUCKET_URL } from "@/config";
 import { shotKeyForUrl } from "@/shot-key";
@@ -37,8 +37,6 @@ const BATCH_SIZE = 30;
 const PREFETCH_MARGIN = 10; // Ask for more once this close to the end
 const SCROLL_MILESTONES = [25, 50, 100, 250] as const;
 
-const PREVIEW_W = 400;
-const PREVIEW_H = 225;
 const VIEWPORT_INSET = 12;
 const HEADER_CLEARANCE = 72;
 const CORRIDOR_WIDTH = 180;
@@ -49,8 +47,6 @@ const SHIMMER_DELAY_MS = 120;
 const ROW_SWITCH_MS = 200;
 const SWIPE_THRESHOLD = 48;
 
-const VIEW_STORAGE_KEY = "betterhacker:mobile-view";
-const VIEW_CHANGE_EVENT = "betterhacker:view-change";
 const MOBILE_MEDIA_QUERY = "(max-width: 768px)";
 
 function subscribeIsMobile(callback: () => void) {
@@ -67,29 +63,6 @@ function getIsMobileServerSnapshot(): boolean {
   return false;
 }
 
-function subscribeMobileView(callback: () => void) {
-  window.addEventListener(VIEW_CHANGE_EVENT, callback);
-  window.addEventListener("storage", callback);
-  return () => {
-    window.removeEventListener(VIEW_CHANGE_EVENT, callback);
-    window.removeEventListener("storage", callback);
-  };
-}
-
-function getMobileViewSnapshot(): MobileViewMode {
-  try {
-    return window.localStorage.getItem(VIEW_STORAGE_KEY) === "compact"
-      ? "compact"
-      : "previews";
-  } catch {
-    return "previews";
-  }
-}
-
-function getMobileViewServerSnapshot(): MobileViewMode {
-  return "previews";
-}
-
 interface RowPreviewMetrics {
   itemId: number;
   y: number;
@@ -99,17 +72,28 @@ interface RowPreviewMetrics {
   corridorMaxX: number;
 }
 
-function computeRowMetrics(itemId: number, rect: DOMRect): RowPreviewMetrics {
+function computeRowMetrics(
+  itemId: number,
+  rect: DOMRect,
+  previewW: number,
+  previewH: number
+): RowPreviewMetrics {
+  const maxY = Math.max(
+    VIEWPORT_INSET,
+    window.innerHeight - previewH - VIEWPORT_INSET
+  );
+  const minY = Math.min(HEADER_CLEARANCE, maxY);
   const y = Math.min(
-    Math.max(HEADER_CLEARANCE, rect.top + rect.height / 2 - PREVIEW_H / 2),
-    window.innerHeight - PREVIEW_H - VIEWPORT_INSET
+    Math.max(minY, rect.top + rect.height / 2 - previewH / 2),
+    maxY
+  );
+  const maxX = Math.max(
+    VIEWPORT_INSET,
+    window.innerWidth - previewW - VIEWPORT_INSET
   );
   const corridorMaxX = Math.max(
     VIEWPORT_INSET,
-    Math.min(
-      rect.right - PREVIEW_W - ROW_RIGHT_INSET,
-      window.innerWidth - PREVIEW_W - VIEWPORT_INSET
-    )
+    Math.min(rect.right - previewW - ROW_RIGHT_INSET, maxX)
   );
   const corridorMinX = Math.max(VIEWPORT_INSET, corridorMaxX - CORRIDOR_WIDTH);
   return {
@@ -170,11 +154,9 @@ export default function StoryList({
 
   const [visibleCount, setVisibleCount] = useState(BATCH_SIZE);
 
-  const mobileView = useSyncExternalStore(
-    subscribeMobileView,
-    getMobileViewSnapshot,
-    getMobileViewServerSnapshot
-  );
+  const settings = useSettings();
+  const { width: previewW, height: previewH } =
+    PREVIEW_DIMENSIONS[settings.previewSize];
 
   const isMobile = useSyncExternalStore(
     subscribeIsMobile,
@@ -228,7 +210,11 @@ export default function StoryList({
   );
   // Sequentially waterfall-load screenshots ahead of the current viewport:
   // +75 on desktop (starting at 105) and +30 on mobile (starting at 60).
-  usePrefetchImages(shotKeys, visibleCount + (isMobile ? 30 : 75));
+  const prefetchCount = visibleCount + (isMobile ? 30 : 75);
+  const prefetchEnabled =
+    settings.prefetchPreviews &&
+    (isMobile ? settings.mobileView !== "none" : settings.hoverPreviews);
+  usePrefetchImages(shotKeys, prefetchCount, prefetchEnabled);
 
   const moreToCome =
     loadingMore || preloading || hasMore || visibleCount < itemCount;
@@ -347,10 +333,13 @@ export default function StoryList({
 
   const handleHoverEnter = useCallback(
     (item: HNItem, e: React.PointerEvent<HTMLLIElement>) => {
+      if (!settings.hoverPreviews) return;
       clearPreviewTimers();
       const metrics = computeRowMetrics(
         item.id,
-        e.currentTarget.getBoundingClientRect()
+        e.currentTarget.getBoundingClientRect(),
+        previewW,
+        previewH
       );
       const x = computeCorridorX(metrics, e.clientX);
       const y = metrics.y;
@@ -369,11 +358,12 @@ export default function StoryList({
       setDisplayItem(item);
       setPreviewOpen(true);
     },
-    [clearPreviewTimers]
+    [clearPreviewTimers, previewH, previewW, settings.hoverPreviews]
   );
 
   const handleHoverMove = useCallback(
     (id: number, e: React.PointerEvent<HTMLLIElement>) => {
+      if (!settings.hoverPreviews) return;
       const metrics = activeRowRef.current;
       if (!metrics || metrics.itemId !== id) return;
       const x = computeCorridorX(metrics, e.clientX);
@@ -387,7 +377,7 @@ export default function StoryList({
         el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
       }
     },
-    []
+    [settings.hoverPreviews]
   );
 
   const handleHoverLeave = useCallback(
@@ -535,13 +525,21 @@ export default function StoryList({
 
   return (
     <>
-      <ol className={styles.list} data-clarity-unmask="true">
+      <ol
+        className={styles.list}
+        data-density={settings.density}
+        data-dim-visited={String(settings.dimVisited)}
+        data-clarity-unmask="true"
+      >
         {visibleItems.map((item, index) => (
           <NewsItem
             key={item.id}
             item={item}
             rank={index + 1}
-            mobileView={mobileView}
+            mobileView={settings.mobileView}
+            density={settings.density}
+            dimVisited={settings.dimVisited}
+            openInNewTab={settings.openInNewTab}
             onHoverEnter={handleHoverEnter}
             onHoverMove={handleHoverMove}
             onHoverLeave={handleHoverLeave}
@@ -560,7 +558,8 @@ export default function StoryList({
         </div>
       </div>
 
-      {displayItem &&
+      {settings.hoverPreviews &&
+        displayItem &&
         typeof document !== "undefined" &&
         createPortal(
           <div ref={previewAnchorRef} className={styles.previewAnchor}>
@@ -568,7 +567,15 @@ export default function StoryList({
               className={styles.preview}
               data-state={previewOpen ? "open" : "closing"}
             >
-              <div className={styles.previewFrame}>
+              <div
+                className={styles.previewFrame}
+                style={
+                  {
+                    "--preview-w": `${previewW}px`,
+                    "--preview-h": `${previewH}px`,
+                  } as React.CSSProperties
+                }
+              >
                 {backdropPath &&
                   backdropPath !== hoverThumbnailPath &&
                   effectiveHoverStatus !== "missing" &&
@@ -577,8 +584,8 @@ export default function StoryList({
                       src={backdropPath}
                       alt=""
                       aria-hidden="true"
-                      width={PREVIEW_W}
-                      height={PREVIEW_H}
+                      width={previewW}
+                      height={previewH}
                       loading="eager"
                       className={styles.previewImgPrev}
                     />
@@ -590,8 +597,8 @@ export default function StoryList({
                     src={hoverThumbnailPath}
                     alt=""
                     aria-hidden="true"
-                    width={PREVIEW_W}
-                    height={PREVIEW_H}
+                    width={previewW}
+                    height={previewH}
                     loading="eager"
                     onLoad={() => {
                       setHoverStatus("ready");
@@ -773,8 +780,8 @@ export default function StoryList({
             <div className={styles.shotDialogActions}>
               <a
                 href={activeArticleUrl}
-                target="_blank"
-                rel="noopener noreferrer"
+                target={settings.openInNewTab ? "_blank" : undefined}
+                rel={settings.openInNewTab ? "noopener noreferrer" : undefined}
                 className={styles.shotDialogLink}
                 onClick={() => clarityEvent("lightbox_open_article")}
               >
@@ -782,8 +789,8 @@ export default function StoryList({
               </a>
               <a
                 href={activeCommentsUrl}
-                target="_blank"
-                rel="noopener noreferrer"
+                target={settings.openInNewTab ? "_blank" : undefined}
+                rel={settings.openInNewTab ? "noopener noreferrer" : undefined}
                 className={styles.shotDialogLink}
                 onClick={() => clarityEvent("lightbox_open_comments")}
               >

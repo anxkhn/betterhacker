@@ -143,6 +143,33 @@
   }
 }
 
+.settingsBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  transition:
+    border-color 0.15s var(--ease-out),
+    background-color 0.15s var(--ease-out),
+    color 0.15s var(--ease-out),
+    transform 0.12s var(--ease-out);
+}
+
+.settingsBtn[data-active] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--ink-inverse);
+}
+
+.settingsBtn:active {
+  transform: scale(0.97);
+}
+
 .loginBtn {
   display: flex;
   align-items: center;
@@ -357,6 +384,11 @@
   }
 
   .searchToggle:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .settingsBtn:not([data-active]):hover {
     border-color: var(--accent);
     color: var(--accent);
   }
