@@ -178,6 +178,7 @@ export default function EngagementToast() {
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (document.querySelector("dialog[open]") !== null) return;
       if (activeStep === "bookmark") {
         writeDismissal(BOOKMARK_STORAGE_KEY, "escape");
         activeStepRef.current = null;
