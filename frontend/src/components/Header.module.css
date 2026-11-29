@@ -90,8 +90,76 @@
   transition: background-color 150ms ease, color 150ms ease, transform 120ms var(--ease-out);
 }
 
+.navLink[data-active='true'] {
+  color: var(--accent);
+  font-weight: 700;
+}
+
 .navLink:active {
   transform: scale(0.97);
+}
+
+.mobileNav {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  border-top: 1px solid var(--border-subtle);
+  padding: 0 1rem;
+}
+
+.mobileNav::-webkit-scrollbar {
+  display: none;
+}
+
+.mobileNavLink {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  height: 44px;
+  padding: 0 0.75rem;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-secondary);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 150ms ease, transform 120ms var(--ease-out);
+}
+
+.mobileNavLink::after {
+  content: '';
+  position: absolute;
+  left: 0.5rem;
+  right: 0.5rem;
+  bottom: 0;
+  height: 2px;
+  background: transparent;
+  transition: background-color 150ms ease;
+}
+
+.mobileNavLink[data-active='true'] {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.mobileNavLink[data-active='true']::after {
+  background: var(--accent);
+}
+
+.mobileNavLink:active {
+  transform: scale(0.97);
+}
+
+@media (min-width: 1024px) {
+  .mobileNav {
+    display: none;
+  }
 }
 
 .actions {
@@ -138,25 +206,6 @@
   color: var(--text-muted);
 }
 
-@media (pointer: coarse) {
-  .search {
-    height: 44px;
-  }
-
-  .searchInput {
-    font-size: 16px;
-  }
-
-  .settingsBtn {
-    width: 44px;
-    height: 44px;
-  }
-
-  .loginBtn {
-    height: 44px;
-  }
-}
-
 .settingsBtn {
   display: inline-flex;
   align-items: center;
@@ -184,23 +233,19 @@
   transform: scale(0.97);
 }
 
-.loginBtn {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  height: 36px;
-  padding: 0 0.875rem;
-  border: 1px solid var(--text-primary);
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  color: var(--text-primary);
-  transition: background-color 150ms ease, color 150ms ease, transform 120ms var(--ease-out);
-}
+@media (pointer: coarse) {
+  .search {
+    height: 44px;
+  }
 
-.loginBtn:active {
-  transform: scale(0.97);
+  .searchInput {
+    font-size: 16px;
+  }
+
+  .settingsBtn {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 .viewToggle,
@@ -249,8 +294,8 @@
     height: 44px;
   }
 
-  .loginBtn {
-    height: 44px;
+  .mobileNav {
+    padding: 0 0.75rem;
   }
 
   .viewToggle {
@@ -373,12 +418,6 @@
   }
 }
 
-@media (max-width: 640px) {
-  .loginBtn {
-    display: none;
-  }
-}
-
 @media (hover: hover) and (pointer: fine) {
   .logoLink:hover .logoIcon {
     transform: translate(2px, 2px);
@@ -394,13 +433,12 @@
     color: var(--ink-inverse);
   }
 
-  .search:hover {
-    border-color: var(--accent);
+  .mobileNavLink:not([data-active='true']):hover {
+    color: var(--text-primary);
   }
 
-  .loginBtn:hover {
-    background: var(--text-primary);
-    color: var(--ink-inverse);
+  .search:hover {
+    border-color: var(--accent);
   }
 
   .viewToggleBtn:not([data-active]):hover {

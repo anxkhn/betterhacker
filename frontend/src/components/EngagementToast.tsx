@@ -20,6 +20,7 @@ const GITHUB_REPO_URL = "https://github.com/anxkhn/betterhacker";
 
 const MIN_DWELL_MS = 45_000;
 const MIN_DESKTOP_STORIES = 60;
+const FEED_ROUTES = new Set(["", "/new", "/best", "/ask", "/show", "/jobs"]);
 
 type CtaStep = "bookmark" | "github" | null;
 type Platform = "mac" | "mobile" | "other";
@@ -82,7 +83,7 @@ function detectPlatform(): Platform {
 
 export default function EngagementToast() {
   const pathname = usePathname();
-  const isMainFeed = (pathname ?? "").replace(/\/$/, "") === "";
+  const isFeedRoute = FEED_ROUTES.has((pathname ?? "").replace(/\/$/, ""));
 
   const [activeStep, setActiveStep] = useState<CtaStep>(null);
   const [platform, setPlatform] = useState<Platform>("other");
@@ -100,7 +101,7 @@ export default function EngagementToast() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- client-only platform detection after hydration
     setPlatform(detectPlatform());
 
-    if (!isMainFeed) {
+    if (!isFeedRoute) {
       if (activeStepRef.current !== null) {
         activeStepRef.current = null;
         setActiveStep(null);
@@ -171,7 +172,7 @@ export default function EngagementToast() {
     return () => {
       window.removeEventListener("scroll", handleScroll);
     };
-  }, [isMainFeed]);
+  }, [isFeedRoute]);
 
   useEffect(() => {
     if (activeStep === null) return;
@@ -218,7 +219,7 @@ export default function EngagementToast() {
     }
   };
 
-  if (!isMainFeed || activeStep === null) return null;
+  if (!isFeedRoute || activeStep === null) return null;
 
   if (activeStep === "bookmark") {
     return (

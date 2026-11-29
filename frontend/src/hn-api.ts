@@ -21,12 +21,31 @@ export interface HNItem {
 
 const API_BASE = 'https://hacker-news.firebaseio.com/v0';
 
-export async function getTopStoryIds(): Promise<number[]> {
-  const res = await fetch(`${API_BASE}/topstories.json`);
-  if (!res.ok) throw new Error(`topstories.json responded ${res.status}`);
+export type HNFeedType = 'top' | 'new' | 'best' | 'ask' | 'show' | 'jobs';
+
+const FEED_ENDPOINTS: Record<HNFeedType, string> = {
+  top: 'topstories.json',
+  new: 'newstories.json',
+  best: 'beststories.json',
+  ask: 'askstories.json',
+  show: 'showstories.json',
+  jobs: 'jobstories.json',
+};
+
+export async function getFeedStoryIds(
+  feed: HNFeedType,
+  signal?: AbortSignal
+): Promise<number[]> {
+  const endpoint = FEED_ENDPOINTS[feed];
+  const res = await fetch(`${API_BASE}/${endpoint}`, { signal });
+  if (!res.ok) throw new Error(`${endpoint} responded ${res.status}`);
   const ids = await res.json();
-  if (!Array.isArray(ids)) throw new Error('topstories.json was not an array');
+  if (!Array.isArray(ids)) throw new Error(`${endpoint} was not an array`);
   return ids;
+}
+
+export async function getTopStoryIds(signal?: AbortSignal): Promise<number[]> {
+  return getFeedStoryIds('top', signal);
 }
 
 function chunkArray<T>(array: T[], size: number): T[][] {
@@ -104,7 +123,15 @@ export async function getItem(
   if (!res.ok) throw new Error(`item ${id} responded ${res.status}`);
 
   const item = await res.json();
-  if (!item || item.type !== 'story' || item.deleted || item.dead) return null;
+  if (
+    !item ||
+    (item.type !== 'story' && item.type !== 'job') ||
+    item.deleted ||
+    item.dead ||
+    !item.title
+  ) {
+    return null;
+  }
 
   const { url, domain } = parseStoryUrl(item.url, item.id);
 
