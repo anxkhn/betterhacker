@@ -104,7 +104,8 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.375rem 0.75rem;
+  height: 36px;
+  padding: 0 0.75rem;
   border: 1px solid var(--border-color);
   background: var(--bg-secondary);
   transition: border-color 0.18s var(--ease-out);
@@ -138,8 +139,21 @@
 }
 
 @media (pointer: coarse) {
+  .search {
+    height: 44px;
+  }
+
   .searchInput {
     font-size: 16px;
+  }
+
+  .settingsBtn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .loginBtn {
+    height: 44px;
   }
 }
 
@@ -147,8 +161,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   flex-shrink: 0;
   border: 1px solid var(--border-color);
   background: var(--bg-secondary);
@@ -174,7 +188,8 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.5rem 1rem;
+  height: 36px;
+  padding: 0 0.875rem;
   border: 1px solid var(--text-primary);
   font-family: var(--font-mono);
   font-size: 0.75rem;
@@ -227,6 +242,15 @@
 
   .search {
     display: none;
+  }
+
+  .settingsBtn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .loginBtn {
+    height: 44px;
   }
 
   .viewToggle {
