@@ -1,11 +1,11 @@
 import type { MetadataRoute } from 'next';
-import { SITE_DESCRIPTION, SITE_NAME, SITE_TAGLINE } from '@/config';
+import { SITE_DESCRIPTION, SITE_NAME } from '@/config';
 
 export const dynamic = 'force-static';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: `${SITE_NAME} · ${SITE_TAGLINE}`,
+    name: SITE_NAME,
     short_name: SITE_NAME,
     description: SITE_DESCRIPTION,
     start_url: '/',

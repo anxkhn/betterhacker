@@ -4,7 +4,7 @@ import "./globals.css";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import styles from "./layout.module.css";
-import { R2_BUCKET_URL, SITE_DESCRIPTION, SITE_NAME, SITE_TAGLINE, SITE_URL } from "@/config";
+import { R2_BUCKET_URL, SITE_DESCRIPTION, SITE_NAME, SITE_URL } from "@/config";
 
 const mono = JetBrains_Mono({
   subsets: ["latin"],
@@ -19,7 +19,7 @@ const sans = Google_Sans_Flex({
   variable: "--font-sans",
 });
 
-const SITE_TITLE = `${SITE_NAME} · ${SITE_TAGLINE}`;
+const SITE_TITLE = SITE_NAME;
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -32,8 +32,6 @@ export const metadata: Metadata = {
   keywords: [
     "Hacker News",
     "HN reader",
-    "HN doomscrolling",
-    "infinite scroll",
     "Hacker News previews",
     "tech news",
     "screenshot previews",
@@ -90,7 +88,6 @@ const jsonLd = {
   "@context": "https://schema.org",
   "@type": "WebSite",
   name: SITE_NAME,
-  headline: SITE_TAGLINE,
   url: SITE_URL,
   description: SITE_DESCRIPTION,
   inLanguage: "en",

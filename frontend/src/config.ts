@@ -5,6 +5,5 @@ export const R2_STORIES_JSON_URL = process.env.NEXT_PUBLIC_STORIES_URL ?? `${R2_
 export const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://labs.anaskhan.me/betterhacker';
 
 export const SITE_NAME = 'BetterHacker';
-export const SITE_TAGLINE = 'Infinite scroll for HN doomscrolling, with instant previews';
 export const SITE_DESCRIPTION =
-  'Infinite-scroll Hacker News reader with instant page previews and 500 stories preloaded for fast doomscrolling.';
+  'A fast, dark Hacker News reader with live website previews and infinite scrolling.';
