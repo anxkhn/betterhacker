@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DEFAULT_RENDER, RENDERER_VERSION, Renderer, classifyCaptureFailure, type CaptureErrorCode } from './render.ts';
 import { extractDomain, type StoryHint } from './fallback-card.ts';
@@ -29,13 +29,29 @@ interface Capture {
   renderer_version?: number;
 }
 
+interface FailedDomainRecord {
+  domain: string;
+  total_failures: number;
+  codes: Record<string, number>;
+  first_seen: string;
+  last_seen: string;
+  last_error: string;
+  sample_urls: string[];
+}
+
 const data = process.env.BETTERHACKER_DATA ?? '/home/hermes/betterhacker.news/data';
 const cachePath = join(data, 'screenshot-cache.json');
+const failedDomainsPath = join(data, 'failed-domains.json');
+const failedLogPath = join(data, 'failed-sites.jsonl');
 const shots = join(data, 'screenshots');
 const snapshot = JSON.parse(await readFile(join(data, 'current.json'), 'utf8')) as { feeds: Record<string, Story[] | undefined> & { top: Story[] } };
 let cache: Record<string, Capture> = {};
 try { cache = JSON.parse(await readFile(cachePath, 'utf8')); }
 catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+let failedDomains: Record<string, FailedDomainRecord> = {};
+try { failedDomains = JSON.parse(await readFile(failedDomainsPath, 'utf8')); }
+catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn(`failed-domains.json read failed: ${error}`); }
+let failedDomainsDirty = false;
 await mkdir(shots, { recursive: true });
 const atomicWrite = async (path: string, contents: string | Buffer) => {
   const temporary = `${path}.${process.pid}.tmp`;
@@ -113,12 +129,59 @@ let failedCount = 0;
 const batch = pending.slice(0, batchSize);
 let publication = Promise.resolve();
 function publish(): Promise<void> {
+  const writeFailedDomains = failedDomainsDirty;
+  failedDomainsDirty = false;
   publication = publication
-    .then(() => atomicWrite(cachePath, JSON.stringify(cache) + '\n'))
+    .then(async () => {
+      await atomicWrite(cachePath, JSON.stringify(cache) + '\n');
+      if (writeFailedDomains) {
+        await atomicWrite(failedDomainsPath, JSON.stringify(failedDomains, null, 2) + '\n');
+      }
+    })
     .catch((error) => {
+      if (writeFailedDomains) failedDomainsDirty = true;
       console.error(`cache write failed: ${error}`);
     });
   return publication;
+}
+
+function recordFailedSite(story: Story, url: string, entry: Capture): void {
+  const domain = (story.domain ?? extractDomain(url) ?? 'unknown').toLowerCase();
+  const code = entry.code ?? 'capture_failed';
+  const existing = failedDomains[domain];
+  const sampleUrls = existing ? [...existing.sample_urls] : [];
+  if (!sampleUrls.includes(url)) {
+    sampleUrls.unshift(url);
+    if (sampleUrls.length > 5) sampleUrls.length = 5;
+  }
+  const codes = { ...(existing?.codes ?? {}) };
+  codes[code] = (codes[code] ?? 0) + 1;
+  failedDomains[domain] = {
+    domain,
+    total_failures: (existing?.total_failures ?? 0) + 1,
+    codes,
+    first_seen: existing?.first_seen ?? entry.attempted_at,
+    last_seen: entry.attempted_at,
+    last_error: entry.error ?? '',
+    sample_urls: sampleUrls,
+  };
+  failedDomainsDirty = true;
+
+  const line = JSON.stringify({
+    ts: entry.attempted_at,
+    id: story.id,
+    domain,
+    url,
+    code,
+    error: entry.error ?? '',
+    failures: entry.failures,
+    renderer_version: RENDERER_VERSION,
+  }) + '\n';
+  publication = publication
+    .then(() => appendFile(failedLogPath, line))
+    .catch((error) => {
+      console.error(`failed-sites log append failed: ${error}`);
+    });
 }
 try {
   if (pruned) await publish();
@@ -154,6 +217,7 @@ try {
           renderer_version: previous?.renderer_version, code: classifyCaptureFailure(error),
           error: String(error).slice(0, 300) };
         failedCount++;
+        recordFailedSite(story, url, entry);
         console.log(`failed ${story.id} ${entry.error}`);
       }
       cache[story.id] = entry;

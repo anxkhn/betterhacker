@@ -120,7 +120,7 @@ function storyUrl(item) {
   return url;
 }
 
-function status({ data, stat }, captures = {}) {
+function status({ data, stat }, captures = {}, failedDomains = {}) {
   const snapshotAge = age(data.generated_at);
   const feeds = Object.fromEntries(Object.entries(data.feeds).map(([name, items]) => {
     const generated = data.feed_generated_at?.[name] || null;
@@ -171,6 +171,10 @@ function status({ data, stat }, captures = {}) {
       });
     }
   }
+  const topFailedDomains = Object.values(failedDomains)
+    .filter(item => item && typeof item.domain === 'string' && typeof item.total_failures === 'number')
+    .sort((a, b) => b.total_failures - a.total_failures)
+    .slice(0, 15);
   return {
     ok: fresh && feeds.top.count > 0, fresh, generated_at: data.generated_at || null,
     age_seconds: snapshotAge, max_age_seconds: maxAge, snapshot_mtime: stat.mtime.toISOString(),
@@ -188,6 +192,7 @@ function status({ data, stat }, captures = {}) {
       by_error_code: byErrorCode,
     },
     missing_previews: missingPreviews,
+    top_failed_domains: topFailedDomains,
   };
 }
 
@@ -270,7 +275,17 @@ const server = createServer(async (req, res) => {
             console.warn(`Failed to load screenshot-cache.json: ${error?.code || error?.name || 'Error'}: ${error?.message || error}`);
           }
         }
-        const health = status(current, captures);
+        let failedDomains = {};
+        if (pathname !== '/stories.json') {
+          try {
+            failedDomains = JSON.parse((await readBounded(dataRoot, 'failed-domains.json', 2 * 1024 * 1024)).text);
+          } catch (error) {
+            if (error?.code !== 'ENOENT') {
+              console.warn(`Failed to load failed-domains.json: ${error?.code || error?.name || 'Error'}: ${error?.message || error}`);
+            }
+          }
+        }
+        const health = status(current, captures, failedDomains);
         const body = pathname === '/stories.json'
           ? current.data.feeds.top.slice(0, 500).filter(item => Number.isSafeInteger(item.id) && item.id > 0).map(item => story(item, captures))
           : health;
