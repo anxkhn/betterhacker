@@ -4,10 +4,10 @@ After=network-online.target
 
 [Service]
 Type=exec
-WorkingDirectory=/home/hermes/betterhacker/agent
-ExecStart=/home/hermes/.nvm/versions/node/v24.12.0/bin/node --experimental-strip-types src/azure-refresh.ts
-Environment=BETTERHACKER_DATA=/home/hermes/betterhacker.news/data
-EnvironmentFile=-/home/hermes/.config/betterhacker-capture.env
+WorkingDirectory=/opt/betterhacker/agent
+ExecStart=/usr/bin/env node --experimental-strip-types src/azure-refresh.ts
+Environment=BETTERHACKER_DATA=/opt/betterhacker/data
+EnvironmentFile=-%h/.config/betterhacker-capture.env
 RuntimeMaxSec=240
 TimeoutStartSec=240
 TimeoutStopSec=10
@@ -17,5 +17,5 @@ TasksMax=256
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/home/hermes/betterhacker.news/data
+ReadWritePaths=/opt/betterhacker/data
 UMask=0022

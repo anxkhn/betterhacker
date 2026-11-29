@@ -1,8 +1,23 @@
-# agent/editor local state
-.opencode/
+# Dependencies
+node_modules/
 
-# build artifacts
+# Build outputs
+.next/
+out/
+dist/
 *.tsbuildinfo
 
-# os
+# Local runtime & captured data
+data/
+agent/.runtime/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Editor, agent, and OS files
+.opencode/
 .DS_Store
+*.log
+*.tmp

@@ -26,7 +26,7 @@ From `agent`, use Node 24 selected with nvm:
 
 ```sh
 npm run typecheck
-BETTERHACKER_CHROMIUM_PATH=/home/hermes/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome node --experimental-strip-types --test src/render.test.ts src/public-proxy.test.ts src/blocker.test.ts
+BETTERHACKER_CHROMIUM_PATH=/path/to/chrome-linux64/chrome node --experimental-strip-types --test src/render.test.ts src/public-proxy.test.ts src/blocker.test.ts
 ```
 
 Capture fixtures use a supervised loopback HTTP server with `publicOnly: false`. They do not contact external sites. They verify consent/article preservation, delayed font and image readiness, native WebP dimensions, HTTP errors, CAPTCHA/login/subscription rejection, and meaningful versus blank navigation timeouts. The four proxy tests separately verify the public-network boundary. `src/blocker.test.ts` verifies 1Hosts domain-boundary matching, installed 1Hosts Xtra filtering, uBOL complete-mode and annoyances rulesets, 125% native zoom, and isolated capture profiles. The delayed font fixture uses a local DejaVu font when available.

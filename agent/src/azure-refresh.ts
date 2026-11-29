@@ -39,7 +39,7 @@ interface FailedDomainRecord {
   sample_urls: string[];
 }
 
-const data = process.env.BETTERHACKER_DATA ?? '/home/hermes/betterhacker.news/data';
+const data = process.env.BETTERHACKER_DATA ?? join(process.cwd(), '..', 'data');
 const cachePath = join(data, 'screenshot-cache.json');
 const failedDomainsPath = join(data, 'failed-domains.json');
 const failedLogPath = join(data, 'failed-sites.jsonl');

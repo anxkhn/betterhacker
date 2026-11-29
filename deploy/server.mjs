@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const staticRoot = path.join(repo, 'frontend/out');
-const dataRoot = path.resolve(process.env.BETTERHACKER_DATA || '/home/hermes/betterhacker.news/data');
+const dataRoot = path.resolve(process.env.BETTERHACKER_DATA || path.join(root, 'data'));
 const port = Number(process.env.PORT || 8792);
 const maxAge = 15 * 60;
 const mime = {
