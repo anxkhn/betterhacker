@@ -175,11 +175,19 @@ async function renderPdfPageOneWebp(pdfBytes: Buffer, quality: number): Promise<
     const pngPath = `${outputPrefix}.png`;
     const webpPath = `${outputPrefix}.webp`;
     await writeFile(inputPath, pdfBytes);
-    await execFileAsync(
-      'pdftoppm',
-      ['-png', '-f', '1', '-l', '1', '-singlefile', '-r', '144', inputPath, outputPrefix],
-      { timeout: PDFTOPPM_TIMEOUT_MS }
-    );
+    try {
+      await execFileAsync(
+        'pdftoppm',
+        ['-png', '-f', '1', '-l', '1', '-singlefile', '-r', '144', inputPath, outputPrefix],
+        { timeout: PDFTOPPM_TIMEOUT_MS }
+      );
+    } catch {
+      await execFileAsync(
+        'gs',
+        ['-q', '-dSAFER', '-dBATCH', '-dNOPAUSE', '-sDEVICE=png16m', '-r144', '-dFirstPage=1', '-dLastPage=1', `-sOutputFile=${pngPath}`, inputPath],
+        { timeout: PDFTOPPM_TIMEOUT_MS }
+      );
+    }
     try {
       await execFileAsync(
         'ffmpeg',
