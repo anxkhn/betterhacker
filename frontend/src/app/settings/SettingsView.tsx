@@ -202,34 +202,63 @@ export default function SettingsView() {
                       height: dims.height,
                     }}
                   >
-                    <div className={styles.mockup} aria-hidden="true">
+                    <div
+                      className={styles.mockup}
+                      aria-hidden="true"
+                      style={{
+                        width: MAX_STAGE_WIDTH,
+                        height: MAX_STAGE_HEIGHT,
+                        transform: `scale(${dims.width / MAX_STAGE_WIDTH})`,
+                      }}
+                    >
                       <div className={styles.mockupBrowser}>
                         <span className={styles.mockupDots}>
                           <span />
                           <span />
                           <span />
                         </span>
-                        <span className={styles.mockupUrl}>blog.example.dev</span>
+                        <span className={styles.mockupUrl}>
+                          systems.example.dev/notes/zero-copy-io
+                        </span>
                       </div>
                       <div className={styles.mockupAccent} />
                       <div className={styles.mockupBody}>
-                        <div className={styles.mockupKicker} />
-                        <div className={styles.mockupHeadline} />
-                        <div className={styles.mockupHeadlineShort} />
+                        <div className={styles.mockupKicker}>
+                          ENGINEERING · 6 MIN READ
+                        </div>
+                        <div className={styles.mockupHeadline}>
+                          Zero-copy ring buffers for predictable tail latency
+                        </div>
                         <div className={styles.mockupContentRow}>
-                          <div className={styles.mockupLines}>
-                            <span />
-                            <span />
-                            <span />
-                            <span />
+                          <div className={styles.mockupArticle}>
+                            <p className={styles.mockupParagraph}>
+                              When a service processes 100k messages per second,
+                              per-request heap allocations dominate p99 latency
+                              more than network serialization.
+                            </p>
+                            <div className={styles.mockupCode}>
+                              <code>ring.reserve(4096).write_all(frame)?;</code>
+                              <code>ring.commit_batch();</code>
+                            </div>
                           </div>
-                          <div className={styles.mockupMedia} />
+                          <div className={styles.mockupMedia}>
+                            <div className={styles.mockupChartLabel}>
+                              P99 LATENCY (MS)
+                            </div>
+                            <div className={styles.mockupBars}>
+                              <span style={{ height: '82%' }} />
+                              <span style={{ height: '64%' }} />
+                              <span style={{ height: '41%' }} />
+                              <span style={{ height: '24%' }} />
+                            </div>
+                          </div>
                         </div>
                       </div>
-                      <span className={styles.mockupStamp}>
-                        {dims.width}×{dims.height}
-                      </span>
                     </div>
+
+                    <span className={styles.mockupStamp} aria-hidden="true">
+                      {dims.width}×{dims.height}
+                    </span>
 
                     {!settings.hoverPreviews && (
                       <div className={styles.disabledOverlay}>
