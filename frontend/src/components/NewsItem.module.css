@@ -7,6 +7,17 @@
   border-bottom: 1px solid var(--border-subtle);
   transition: background-color 150ms ease;
   position: relative;
+  scroll-margin-top: 76px;
+}
+
+.item:focus {
+  outline: none;
+}
+
+@media (max-width: 1023px) {
+  .item {
+    scroll-margin-top: 120px;
+  }
 }
 
 .item[data-density='compact'] {

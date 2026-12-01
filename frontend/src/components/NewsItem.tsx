@@ -93,6 +93,7 @@ function NewsItemComponent({
   return (
     <li
       className={styles.item}
+      tabIndex={storyIndex !== undefined ? -1 : undefined}
       data-density={density}
       data-dim-visited={String(dimVisited)}
       data-selected={selected ? 'true' : undefined}

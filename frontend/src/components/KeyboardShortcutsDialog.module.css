@@ -128,3 +128,10 @@
     color: var(--accent);
   }
 }
+
+@media (pointer: coarse) {
+  .closeBtn {
+    width: 44px;
+    height: 44px;
+  }
+}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import styles from './KeyboardShortcutsDialog.module.css';
 
@@ -13,8 +13,8 @@ const GROUPS = [
   {
     title: 'Story navigation',
     items: [
-      { keys: ['j', '↓'], desc: 'Next story' },
-      { keys: ['k', '↑'], desc: 'Previous story' },
+      { keys: ['j'], desc: 'Next story' },
+      { keys: ['k'], desc: 'Previous story' },
       { keys: ['o', 'Enter'], desc: 'Open selected article' },
       { keys: ['c'], desc: 'Open discussion thread' },
       { keys: ['p'], desc: 'Open screenshot preview' },
@@ -46,16 +46,28 @@ export default function KeyboardShortcutsDialog({
   onClose,
 }: KeyboardShortcutsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const backdropPointerDownRef = useRef(false);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open && !dialog.open) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
       dialog.showModal();
     } else if (!open && dialog.open) {
       dialog.close();
     }
   }, [open]);
+
+  const handleClose = () => {
+    onClose();
+    previousFocusRef.current?.focus({ preventScroll: true });
+    previousFocusRef.current = null;
+  };
 
   return (
     <dialog
@@ -64,12 +76,19 @@ export default function KeyboardShortcutsDialog({
       aria-labelledby="keyboard-shortcuts-title"
       onCancel={(e) => {
         e.preventDefault();
-        onClose();
+        handleClose();
+      }}
+      onClose={() => {
+        if (open) handleClose();
+      }}
+      onPointerDown={(e) => {
+        backdropPointerDownRef.current = e.target === e.currentTarget;
       }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
+        if (backdropPointerDownRef.current && e.target === e.currentTarget) {
+          handleClose();
         }
+        backdropPointerDownRef.current = false;
       }}
     >
       <div className={styles.inner}>
@@ -81,7 +100,7 @@ export default function KeyboardShortcutsDialog({
             type="button"
             className={styles.closeBtn}
             aria-label="Close keyboard shortcuts"
-            onClick={onClose}
+            onClick={handleClose}
           >
             <X size={16} aria-hidden="true" />
           </button>

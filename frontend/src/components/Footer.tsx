@@ -3,7 +3,8 @@
 import { useRouter } from 'next/navigation';
 import styles from './Footer.module.css';
 import { clarityEvent } from '@/lib/clarity';
-import { OPEN_SHORTCUTS_EVENT } from '@/hooks/useFeedKeyboardNav';
+import KeyboardShortcutsDialog from './KeyboardShortcutsDialog';
+import { useGlobalKeyboardShortcuts } from '@/hooks/useFeedKeyboardNav';
 
 const LINKS = [
   { label: 'Guidelines', href: 'https://news.ycombinator.com/newsguidelines.html' },
@@ -18,6 +19,7 @@ const LINKS = [
 
 export default function Footer() {
   const router = useRouter();
+  const { helpOpen, setHelpOpen } = useGlobalKeyboardShortcuts();
 
   const handleSearch = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -90,13 +92,17 @@ export default function Footer() {
             className={styles.link}
             onClick={() => {
               clarityEvent('keyboard_help_open');
-              window.dispatchEvent(new CustomEvent(OPEN_SHORTCUTS_EVENT));
+              setHelpOpen(true);
             }}
           >
             shortcuts (?)
           </button>
         </div>
       </div>
+      <KeyboardShortcutsDialog
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+      />
     </footer>
   );
 }
