@@ -233,6 +233,57 @@
   transform: scale(0.97);
 }
 
+.savedBtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  transition:
+    border-color 0.15s var(--ease-out),
+    background-color 0.15s var(--ease-out),
+    color 0.15s var(--ease-out),
+    transform 0.12s var(--ease-out);
+}
+
+.savedBtn[data-active] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--ink-inverse);
+}
+
+.savedBtn:active {
+  transform: scale(0.97);
+}
+
+.savedBadge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  font-weight: 700;
+  line-height: 1;
+  background: var(--accent);
+  color: var(--ink-inverse);
+}
+
+.savedBtn[data-active] .savedBadge {
+  background: var(--text-primary);
+  color: var(--ink-inverse);
+}
+
 @media (pointer: coarse) {
   .search {
     height: 44px;
@@ -243,6 +294,11 @@
   }
 
   .settingsBtn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .savedBtn {
     width: 44px;
     height: 44px;
   }
@@ -292,6 +348,10 @@
   .settingsBtn {
     width: 44px;
     height: 44px;
+  }
+
+  .savedBtn {
+    display: none;
   }
 
   .mobileNav {
@@ -450,7 +510,8 @@
     color: var(--accent);
   }
 
-  .settingsBtn:not([data-active]):hover {
+  .settingsBtn:not([data-active]):hover,
+  .savedBtn:not([data-active]):hover {
     border-color: var(--accent);
     color: var(--accent);
   }
