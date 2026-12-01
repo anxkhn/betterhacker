@@ -3,6 +3,7 @@
 import { useRouter } from 'next/navigation';
 import styles from './Footer.module.css';
 import { clarityEvent } from '@/lib/clarity';
+import { OPEN_SHORTCUTS_EVENT } from '@/hooks/useFeedKeyboardNav';
 
 const LINKS = [
   { label: 'Guidelines', href: 'https://news.ycombinator.com/newsguidelines.html' },
@@ -84,6 +85,16 @@ export default function Footer() {
           >
             github
           </a>
+          <button
+            type="button"
+            className={styles.link}
+            onClick={() => {
+              clarityEvent('keyboard_help_open');
+              window.dispatchEvent(new CustomEvent(OPEN_SHORTCUTS_EVENT));
+            }}
+          >
+            shortcuts (?)
+          </button>
         </div>
       </div>
     </footer>

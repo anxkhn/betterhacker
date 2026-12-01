@@ -22,6 +22,11 @@
   color: var(--text-muted);
 }
 
+.item[data-selected='true'] {
+  background: var(--bg-secondary);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
 @media (hover: hover) and (pointer: fine) {
   .item:hover {
     background: var(--bg-secondary);

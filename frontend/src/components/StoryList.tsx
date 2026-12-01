@@ -16,6 +16,8 @@ import { X } from "lucide-react";
 import { useIntersectionObserver } from "../hooks/useIntersectionObserver";
 import { usePrefetchImages } from "../hooks/usePrefetchImages";
 import NewsItem, { type LightboxTrigger } from "./NewsItem";
+import KeyboardShortcutsDialog from "./KeyboardShortcutsDialog";
+import { useFeedKeyboardNav } from "../hooks/useFeedKeyboardNav";
 import { PREVIEW_DIMENSIONS, useSettings } from "@/lib/settings";
 import { isHnItemUrl, HNItem } from "../hn-api";
 import { R2_BUCKET_URL } from "@/config";
@@ -527,6 +529,20 @@ export default function StoryList({
     ? `/item?id=${activeLightbox.item.id}`
     : "";
 
+  const handleOpenLightboxFromKeyboard = useCallback(
+    (item: HNItem) => {
+      handleOpenLightbox(item.id, null, true, "desktop_preview_btn");
+    },
+    [handleOpenLightbox]
+  );
+
+  const { selectedIndex, helpOpen, setHelpOpen } = useFeedKeyboardNav({
+    items: visibleItems,
+    openInNewTab: settings.openInNewTab,
+    onOpenPreview: handleOpenLightboxFromKeyboard,
+    disabled: activeLightbox !== null,
+  });
+
   return (
     <>
       <ol
@@ -540,6 +556,8 @@ export default function StoryList({
             key={item.id}
             item={item}
             rank={index + 1}
+            storyIndex={index}
+            selected={index === selectedIndex}
             mobileView={settings.mobileView}
             density={settings.density}
             dimVisited={settings.dimVisited}
@@ -818,6 +836,11 @@ export default function StoryList({
           </div>
         )}
       </dialog>
+
+      <KeyboardShortcutsDialog
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+      />
     </>
   );
 }

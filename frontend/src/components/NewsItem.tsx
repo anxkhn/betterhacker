@@ -22,6 +22,8 @@ export interface NewsItemProps {
   density: FeedDensity;
   dimVisited: boolean;
   openInNewTab: boolean;
+  selected?: boolean;
+  storyIndex?: number;
   onHoverEnter: (item: HNItem, e: React.PointerEvent<HTMLLIElement>) => void;
   onHoverMove: (id: number, e: React.PointerEvent<HTMLLIElement>) => void;
   onHoverLeave: (id: number) => void;
@@ -40,6 +42,8 @@ function NewsItemComponent({
   density,
   dimVisited,
   openInNewTab,
+  selected = false,
+  storyIndex,
   onHoverEnter,
   onHoverMove,
   onHoverLeave,
@@ -91,6 +95,8 @@ function NewsItemComponent({
       className={styles.item}
       data-density={density}
       data-dim-visited={String(dimVisited)}
+      data-selected={selected ? 'true' : undefined}
+      data-story-index={storyIndex}
       onPointerEnter={handlePointerEnter}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
