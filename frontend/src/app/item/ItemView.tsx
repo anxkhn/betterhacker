@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { ArrowUpRight, MessageSquare, Triangle } from 'lucide-react';
+import { ArrowDown, ArrowUpRight, MessageSquare, Triangle } from 'lucide-react';
 import {
   type HNComment,
   type HNItemDetail,
@@ -45,27 +45,44 @@ function sortComments(comments: HNComment[], mode: CommentSort): HNComment[] {
 interface CommentNodeProps {
   comment: HNComment;
   depth: number;
+  rootId: number;
+  parentId: number | null;
+  prevSiblingId: number | null;
+  nextSiblingId: number | null;
   opAuthor: string | null;
   collapsedIds: Set<number>;
+  highlightedId: number | null;
   onToggleCollapse: (id: number) => void;
+  onJumpToComment: (id: number) => void;
 }
 
 function CommentNode({
   comment,
   depth,
+  rootId,
+  parentId,
+  prevSiblingId,
+  nextSiblingId,
   opAuthor,
   collapsedIds,
+  highlightedId,
   onToggleCollapse,
+  onJumpToComment,
 }: CommentNodeProps) {
   const collapsed = collapsedIds.has(comment.id);
   const descendants = useMemo(() => countDescendants(comment), [comment]);
   const isOp = !!opAuthor && comment.author === opAuthor;
+  const isHighlighted = highlightedId === comment.id;
 
   return (
     <article
+      id={`comment-${comment.id}`}
+      tabIndex={-1}
       className={styles.comment}
       data-depth={Math.min(depth, 6)}
+      data-top-level={depth === 0 ? 'true' : undefined}
       data-collapsed={collapsed ? 'true' : undefined}
+      data-highlighted={isHighlighted ? 'true' : undefined}
     >
       <div className={styles.commentMeta}>
         <button
@@ -104,6 +121,62 @@ function CommentNode({
           </>
         )}
 
+        {depth >= 2 && (
+          <>
+            <span className={styles.metaSep} aria-hidden="true">·</span>
+            <button
+              type="button"
+              className={styles.commentNavBtn}
+              aria-label="Jump to root comment"
+              onClick={() => onJumpToComment(rootId)}
+            >
+              root
+            </button>
+          </>
+        )}
+
+        {parentId !== null && (
+          <>
+            <span className={styles.metaSep} aria-hidden="true">·</span>
+            <button
+              type="button"
+              className={styles.commentNavBtn}
+              aria-label="Jump to parent comment"
+              onClick={() => onJumpToComment(parentId)}
+            >
+              parent
+            </button>
+          </>
+        )}
+
+        {prevSiblingId !== null && (
+          <>
+            <span className={styles.metaSep} aria-hidden="true">·</span>
+            <button
+              type="button"
+              className={styles.commentNavBtn}
+              aria-label="Jump to previous sibling comment"
+              onClick={() => onJumpToComment(prevSiblingId)}
+            >
+              prev
+            </button>
+          </>
+        )}
+
+        {nextSiblingId !== null && (
+          <>
+            <span className={styles.metaSep} aria-hidden="true">·</span>
+            <button
+              type="button"
+              className={styles.commentNavBtn}
+              aria-label="Jump to next sibling comment"
+              onClick={() => onJumpToComment(nextSiblingId)}
+            >
+              next
+            </button>
+          </>
+        )}
+
         {collapsed && (
           <span className={styles.collapsedHint}>
             ({descendants === 0 ? 'collapsed' : `${descendants + 1} hidden`})
@@ -129,14 +202,24 @@ function CommentNode({
 
             {comment.children.length > 0 && (
               <div className={styles.commentChildren}>
-                {comment.children.map((child) => (
+                {comment.children.map((child, idx) => (
                   <CommentNode
                     key={child.id}
                     comment={child}
                     depth={depth + 1}
+                    rootId={rootId}
+                    parentId={comment.id}
+                    prevSiblingId={idx > 0 ? comment.children[idx - 1].id : null}
+                    nextSiblingId={
+                      idx + 1 < comment.children.length
+                        ? comment.children[idx + 1].id
+                        : null
+                    }
                     opAuthor={opAuthor}
                     collapsedIds={collapsedIds}
+                    highlightedId={highlightedId}
                     onToggleCollapse={onToggleCollapse}
+                    onJumpToComment={onJumpToComment}
                   />
                 ))}
               </div>
@@ -164,6 +247,9 @@ export default function ItemView() {
   const [reloadKey, setReloadKey] = useState(0);
   const [sort, setSort] = useState<CommentSort>('default');
   const [collapsedIds, setCollapsedIds] = useState<Set<number>>(new Set());
+  const [highlightedId, setHighlightedId] = useState<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const lastJumpedTopIdRef = useRef<number | null>(null);
   const [previewState, setPreviewState] = useState<{
     itemId: number;
     src: string | null;
@@ -257,6 +343,65 @@ export default function ItemView() {
     item && previewState?.itemId === item.id ? previewState.src : null;
   const previewFailed =
     item && previewState?.itemId === item.id ? previewState.failed : false;
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleJumpToComment = useCallback((targetId: number) => {
+    const el = document.getElementById(`comment-${targetId}`);
+    if (!el) return;
+    const prefersReducedMotion = window.matchMedia(
+      '(prefers-reduced-motion: reduce)'
+    ).matches;
+    el.scrollIntoView({
+      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+      block: 'start',
+    });
+    el.focus({ preventScroll: true });
+    setHighlightedId(targetId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      highlightTimerRef.current = null;
+      setHighlightedId(null);
+    }, 1200);
+    clarityEvent('comment_nav_jump');
+  }, []);
+
+  const handleJumpNextTopLevel = useCallback(() => {
+    const topNodes = Array.from(
+      document.querySelectorAll<HTMLElement>('article[data-top-level="true"]')
+    );
+    if (topNodes.length === 0) return;
+    const headerHeight =
+      document.querySelector('header')?.getBoundingClientRect().height ?? 76;
+    const threshold = headerHeight + 16;
+    let nextIdx = topNodes.findIndex(
+      (node) => node.getBoundingClientRect().top > threshold
+    );
+    if (nextIdx === -1) {
+      nextIdx = 0;
+    } else if (
+      Number(topNodes[nextIdx].id.replace(/^comment-/, '')) ===
+      lastJumpedTopIdRef.current
+    ) {
+      // Near the bottom of the document, scroll clamping can keep the previous
+      // target below the header threshold; advance explicitly so the FAB never stalls.
+      nextIdx = (nextIdx + 1) % topNodes.length;
+    }
+    const target = topNodes[nextIdx];
+    const targetId = Number(target.id.replace(/^comment-/, ''));
+    if (Number.isSafeInteger(targetId) && targetId > 0) {
+      lastJumpedTopIdRef.current = targetId;
+      handleJumpToComment(targetId);
+    }
+  }, [handleJumpToComment]);
 
   const handleToggleCollapse = useCallback((id: number) => {
     setCollapsedIds((prev) => {
@@ -571,19 +716,41 @@ export default function ItemView() {
           <div className={styles.emptyComments}>No comments yet.</div>
         ) : (
           <div className={styles.commentList}>
-            {sortedChildren.map((comment) => (
+            {sortedChildren.map((comment, idx) => (
               <CommentNode
                 key={comment.id}
                 comment={comment}
                 depth={0}
+                rootId={comment.id}
+                parentId={null}
+                prevSiblingId={idx > 0 ? sortedChildren[idx - 1].id : null}
+                nextSiblingId={
+                  idx + 1 < sortedChildren.length
+                    ? sortedChildren[idx + 1].id
+                    : null
+                }
                 opAuthor={item.author}
                 collapsedIds={collapsedIds}
+                highlightedId={highlightedId}
                 onToggleCollapse={handleToggleCollapse}
+                onJumpToComment={handleJumpToComment}
               />
             ))}
           </div>
         )}
       </section>
+
+      {sortedChildren.length >= 3 && (
+        <button
+          type="button"
+          className={styles.nextThreadFab}
+          aria-label="Jump to next top-level comment"
+          title="Next top-level comment"
+          onClick={handleJumpNextTopLevel}
+        >
+          <ArrowDown size={16} aria-hidden="true" />
+        </button>
+      )}
     </div>
   );
 }
