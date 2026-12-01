@@ -7,6 +7,17 @@
   border-bottom: 1px solid var(--border-subtle);
   transition: background-color 150ms ease;
   position: relative;
+  scroll-margin-top: 76px;
+}
+
+.item:focus {
+  outline: none;
+}
+
+@media (max-width: 1023px) {
+  .item {
+    scroll-margin-top: 120px;
+  }
 }
 
 .item[data-density='compact'] {
@@ -21,6 +32,11 @@
 .item[data-dim-visited='true'] .title:visited,
 .item[data-dim-visited='true'][data-read='true'] .title {
   color: var(--text-muted);
+}
+
+.item[data-selected='true'] {
+  background: var(--bg-secondary);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 @media (hover: hover) and (pointer: fine) {

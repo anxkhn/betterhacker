@@ -22,6 +22,8 @@ export interface NewsItemProps {
   density: FeedDensity;
   dimVisited: boolean;
   openInNewTab: boolean;
+  selected?: boolean;
+  storyIndex?: number;
   bookmarked?: boolean;
   isRead?: boolean;
   onToggleBookmark?: (item: HNItem) => void;
@@ -45,6 +47,8 @@ function NewsItemComponent({
   density,
   dimVisited,
   openInNewTab,
+  selected = false,
+  storyIndex,
   bookmarked = false,
   isRead = false,
   onToggleBookmark,
@@ -99,8 +103,11 @@ function NewsItemComponent({
   return (
     <li
       className={styles.item}
+      tabIndex={storyIndex !== undefined ? -1 : undefined}
       data-density={density}
       data-dim-visited={String(dimVisited)}
+      data-selected={selected ? 'true' : undefined}
+      data-story-index={storyIndex}
       data-read={isRead ? 'true' : undefined}
       onPointerEnter={handlePointerEnter}
       onPointerMove={handlePointerMove}

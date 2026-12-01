@@ -16,6 +16,7 @@ import { X } from "lucide-react";
 import { useIntersectionObserver } from "../hooks/useIntersectionObserver";
 import { usePrefetchImages } from "../hooks/usePrefetchImages";
 import NewsItem, { type LightboxTrigger } from "./NewsItem";
+import { useFeedKeyboardNav } from "../hooks/useFeedKeyboardNav";
 import { PREVIEW_DIMENSIONS, useSettings } from "@/lib/settings";
 import { toggleBookmark, useBookmarks } from "@/lib/bookmarks";
 import {
@@ -595,6 +596,20 @@ export default function StoryList({
     ? `/item?id=${activeLightbox.item.id}`
     : "";
 
+  const handleOpenLightboxFromKeyboard = useCallback(
+    (item: HNItem, triggerEl: HTMLButtonElement | null) => {
+      handleOpenLightbox(item.id, triggerEl, true, "desktop_preview_btn");
+    },
+    [handleOpenLightbox]
+  );
+
+  const { selectedIndex } = useFeedKeyboardNav({
+    items: visibleItems,
+    openInNewTab: settings.openInNewTab,
+    onOpenPreview: handleOpenLightboxFromKeyboard,
+    disabled: activeLightbox !== null,
+  });
+
   return (
     <>
       {!disableReadFilter && (readInFeedCount > 0 || hideRead) && (
@@ -640,11 +655,13 @@ export default function StoryList({
           data-dim-visited={String(settings.dimVisited)}
           data-clarity-unmask="true"
         >
-          {visibleEntries.map(({ item, rank }) => (
+          {visibleEntries.map(({ item, rank }, index) => (
             <NewsItem
               key={item.id}
               item={item}
               rank={rank}
+              storyIndex={index}
+              selected={index === selectedIndex}
               mobileView={settings.mobileView}
               density={settings.density}
               dimVisited={settings.dimVisited}
