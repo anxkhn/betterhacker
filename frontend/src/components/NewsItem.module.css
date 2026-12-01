@@ -34,6 +34,10 @@
   color: var(--text-muted);
 }
 
+.item[data-filtered='true'] {
+  opacity: 0.55;
+}
+
 .item[data-selected='true'] {
   background: var(--bg-secondary);
   box-shadow: inset 3px 0 0 var(--accent);
@@ -148,7 +152,6 @@
 .metaAction[data-active='true'] {
   color: var(--accent);
 }
-
 /* Visually hidden on desktop until keyboard-focused so non-mouse users can open the lightbox. */
 .desktopPreviewBtn {
   position: absolute;
@@ -239,9 +242,21 @@
     display: inline-flex;
     align-items: center;
     min-height: 44px;
-    padding: 0 0.125rem;
+    padding: 0 0.25rem;
     margin: -0.625rem 0;
   }
+}
+
+@media (pointer: coarse) {
+  .metaAction {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 0.5rem;
+  }
+}
+
+@media (max-width: 768px) {
 
   .desktopPreviewBtn {
     display: none;

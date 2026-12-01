@@ -22,6 +22,11 @@ export interface NewsItemProps {
   density: FeedDensity;
   dimVisited: boolean;
   openInNewTab: boolean;
+  visualIndex?: number;
+  isHidden?: boolean;
+  isFiltered?: boolean;
+  onHide?: (item: HNItem) => void;
+  onUnhide?: (item: HNItem) => void;
   selected?: boolean;
   storyIndex?: number;
   bookmarked?: boolean;
@@ -47,6 +52,11 @@ function NewsItemComponent({
   density,
   dimVisited,
   openInNewTab,
+  visualIndex,
+  isHidden = false,
+  isFiltered = false,
+  onHide,
+  onUnhide,
   selected = false,
   storyIndex,
   bookmarked = false,
@@ -64,7 +74,7 @@ function NewsItemComponent({
   const [loadedShotUrl, setLoadedShotUrl] = useState<string | null>(null);
   const thumbFailed = shotUrl !== null && failedShotUrl === shotUrl;
   const thumbLoaded = shotUrl !== null && loadedShotUrl === shotUrl;
-  const isAboveFold = rank <= 3;
+  const isAboveFold = (visualIndex !== undefined ? visualIndex + 1 : rank) <= 3;
 
   const isSelfPost = isHnItemUrl(item.url);
   const url = isSelfPost ? `/item?id=${item.id}` : item.url!;
@@ -106,6 +116,7 @@ function NewsItemComponent({
       tabIndex={storyIndex !== undefined ? -1 : undefined}
       data-density={density}
       data-dim-visited={String(dimVisited)}
+      data-filtered={isFiltered ? 'true' : undefined}
       data-selected={selected ? 'true' : undefined}
       data-story-index={storyIndex}
       data-read={isRead ? 'true' : undefined}
@@ -207,6 +218,19 @@ function NewsItemComponent({
               >
                 <Check size={11} aria-hidden="true" />
                 <span>{isRead ? 'read' : 'mark read'}</span>
+              </button>
+            </>
+          )}
+          {(isHidden ? onUnhide : onHide) && (
+            <>
+              <span className={styles.metaSep} aria-hidden="true">·</span>
+              <button
+                type="button"
+                className={styles.metaAction}
+                aria-label={isHidden ? `Unhide ${item.title}` : `Hide ${item.title}`}
+                onClick={() => (isHidden ? onUnhide?.(item) : onHide?.(item))}
+              >
+                {isHidden ? 'unhide' : 'hide'}
               </button>
             </>
           )}

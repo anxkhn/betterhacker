@@ -18,6 +18,13 @@ import { usePrefetchImages } from "../hooks/usePrefetchImages";
 import NewsItem, { type LightboxTrigger } from "./NewsItem";
 import { useFeedKeyboardNav } from "../hooks/useFeedKeyboardNav";
 import { PREVIEW_DIMENSIONS, useSettings } from "@/lib/settings";
+import {
+  clearHiddenStories,
+  hideStory,
+  isStoryFilteredOut,
+  unhideStory,
+  useFilters,
+} from "@/lib/filters";
 import { toggleBookmark, useBookmarks } from "@/lib/bookmarks";
 import {
   clearReadHistory,
@@ -47,6 +54,15 @@ interface StoryListProps {
 const BATCH_SIZE = 30;
 const PREFETCH_MARGIN = 10; // Ask for more once this close to the end
 const SCROLL_MILESTONES = [25, 50, 100, 250] as const;
+
+type FeedSortMode = "default" | "points" | "comments" | "newest";
+
+const SORT_OPTIONS: readonly { value: FeedSortMode; label: string }[] = [
+  { value: "default", label: "Rank" },
+  { value: "points", label: "Points" },
+  { value: "comments", label: "Comments" },
+  { value: "newest", label: "Newest" },
+];
 
 const VIEWPORT_INSET = 12;
 const HEADER_CLEARANCE = 72;
@@ -180,6 +196,52 @@ export default function StoryList({
     }
     return merged;
   }, [r2Stories, apiStories]);
+  const filters = useFilters();
+  const [sortMode, setSortMode] = useState<FeedSortMode>("default");
+  const [filterQuery, setFilterQuery] = useState("");
+  const [showFiltered, setShowFiltered] = useState(false);
+  const [undoHidden, setUndoHidden] = useState<{ id: number; title: string } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleHideStory = useCallback((item: HNItem) => {
+    if (!hideStory(item.id)) return;
+    setUndoHidden({ id: item.id, title: item.title });
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+    }
+    undoTimerRef.current = window.setTimeout(() => {
+      undoTimerRef.current = null;
+      setUndoHidden(null);
+    }, 6000);
+  }, []);
+
+  const handleUnhideStory = useCallback((item: HNItem) => {
+    unhideStory(item.id);
+    setUndoHidden((prev) => (prev?.id === item.id ? null : prev));
+  }, []);
+
+  const clearUndoToast = useCallback(() => {
+    setUndoHidden(null);
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+  }, []);
+
+  const handleUndoHide = useCallback(() => {
+    if (!undoHidden) return;
+    unhideStory(undoHidden.id);
+    clearUndoToast();
+  }, [undoHidden, clearUndoToast]);
+
   const readInFeedCount = useMemo(() => {
     let count = 0;
     for (const item of allItems) {
@@ -188,13 +250,45 @@ export default function StoryList({
     return count;
   }, [allItems, readIds]);
 
-  const displayedItems = useMemo(() => {
-    const entries = allItems.map((item, idx) => ({ item, rank: idx + 1 }));
-    if (disableReadFilter || !hideRead) return entries;
-    return entries.filter((entry) => !readIds.has(entry.item.id));
-  }, [allItems, disableReadFilter, hideRead, readIds]);
+  const trimmedQuery = filterQuery.trim().toLowerCase();
 
-  const itemCount = displayedItems.length;
+  const { displayedEntries, filteredOutCount } = useMemo(() => {
+    let hiddenOrMuted = 0;
+    const entries: Array<{ item: HNItem; rank: number; filtered: boolean }> = [];
+
+    for (let i = 0; i < allItems.length; i += 1) {
+      const item = allItems[i];
+      if (!disableReadFilter && hideRead && readIds.has(item.id)) {
+        continue;
+      }
+      const muted = isStoryFilteredOut(item, filters);
+      if (muted) {
+        hiddenOrMuted += 1;
+        if (!showFiltered) continue;
+      }
+      if (trimmedQuery) {
+        const matchesTitle = item.title.toLowerCase().includes(trimmedQuery);
+        const matchesDomain = (item.domain ?? "").toLowerCase().includes(trimmedQuery);
+        const matchesUser = (item.user ?? "").toLowerCase().includes(trimmedQuery);
+        if (!matchesTitle && !matchesDomain && !matchesUser) continue;
+      }
+      entries.push({ item, rank: i + 1, filtered: muted });
+    }
+
+    if (sortMode === "points") {
+      entries.sort((a, b) => (b.item.points ?? 0) - (a.item.points ?? 0));
+    } else if (sortMode === "comments") {
+      entries.sort(
+        (a, b) => (b.item.comments_count ?? 0) - (a.item.comments_count ?? 0)
+      );
+    } else if (sortMode === "newest") {
+      entries.sort((a, b) => (b.item.time ?? 0) - (a.item.time ?? 0));
+    }
+
+    return { displayedEntries: entries, filteredOutCount: hiddenOrMuted };
+  }, [allItems, disableReadFilter, hideRead, readIds, filters, trimmedQuery, showFiltered, sortMode]);
+
+  const itemCount = displayedEntries.length;
 
   const [visibleCount, setVisibleCount] = useState(BATCH_SIZE);
 
@@ -219,20 +313,23 @@ export default function StoryList({
   useEffect(() => {
     if (!inView) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- bridging an external observer subscription
-    setVisibleCount((prev) => Math.min(prev + BATCH_SIZE, itemCount));
+    setVisibleCount((prev) =>
+      Math.max(BATCH_SIZE, Math.min(prev + BATCH_SIZE, itemCount))
+    );
   }, [inView, itemCount]);
 
   // Fetch more from the API as the revealed window approaches the end of what
-  // we hold.
+  // we hold. Skip while a live text filter is active so a 0-match query does
+  // not trigger runaway pagination across the entire feed.
   useEffect(() => {
-    if (!inView || !hasMore || loadingMore || !onLoadMore) return;
+    if (!inView || !hasMore || loadingMore || !onLoadMore || trimmedQuery) return;
     if (visibleCount < itemCount - PREFETCH_MARGIN) return;
     onLoadMore();
-  }, [inView, visibleCount, itemCount, hasMore, loadingMore, onLoadMore]);
+  }, [inView, visibleCount, itemCount, hasMore, loadingMore, onLoadMore, trimmedQuery]);
 
   const visibleEntries = useMemo(
-    () => displayedItems.slice(0, visibleCount),
-    [displayedItems, visibleCount]
+    () => displayedEntries.slice(0, visibleCount),
+    [displayedEntries, visibleCount]
   );
   const visibleItems = useMemo(
     () => visibleEntries.map((entry) => entry.item),
@@ -271,15 +368,21 @@ export default function StoryList({
 
   const statusText = waitingOnNetwork
     ? "Loading more stories..."
-    : !moreToCome
+    : trimmedQuery
       ? itemCount > 0
-        ? disableReadFilter
-          ? `${itemCount} saved ${itemCount === 1 ? "story" : "stories"}`
-          : hideRead
-            ? `${itemCount} unread ${itemCount === 1 ? "story" : "stories"}`
-            : `End of top ${itemCount} stories`
-        : "You've reached the end."
-      : "";
+        ? `${itemCount} matching ${itemCount === 1 ? "story" : "stories"}`
+        : ""
+      : !moreToCome
+        ? itemCount > 0
+          ? disableReadFilter
+            ? `${itemCount} saved ${itemCount === 1 ? "story" : "stories"}`
+            : hideRead
+              ? `${itemCount} unread ${itemCount === 1 ? "story" : "stories"}`
+              : `End of top ${itemCount} stories`
+          : allItems.length > 0
+            ? ""
+            : "You've reached the end."
+        : "";
   void totalAvailable;
 
   // --- Shared desktop hover preview ---
@@ -452,7 +555,7 @@ export default function StoryList({
     [clearPreviewTimers]
   );
 
-  // If the hovered row unmounts (e.g. hideRead or unbookmarking on /saved),
+  // If the hovered row unmounts (e.g. hideRead, hide story, or unbookmarking),
   // dismiss the floating hover preview immediately so it cannot stay stuck.
   const hoveredRowStillVisible =
     displayItem !== null &&
@@ -612,40 +715,119 @@ export default function StoryList({
 
   return (
     <>
-      {!disableReadFilter && (readInFeedCount > 0 || hideRead) && (
-        <div className={styles.readBar} data-clarity-unmask="true">
-          <button
-            type="button"
-            className={styles.readBarBtn}
-            data-active={hideRead ? "true" : undefined}
-            aria-pressed={hideRead}
-            onClick={() => setHideRead(!hideRead)}
-          >
-            {hideRead
-              ? `Showing unread (${readInFeedCount} read hidden)`
-              : `Hide read (${readInFeedCount})`}
-          </button>
-          {readInFeedCount > 0 && (
+      <div className={styles.controlBar} data-clarity-unmask="true">
+        <div
+          className={styles.sortGroup}
+          role="group"
+          aria-label="Sort loaded stories"
+        >
+          {SORT_OPTIONS.map((opt) => {
+            const active = sortMode === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={active}
+                className={styles.sortBtn}
+                data-active={active ? "true" : undefined}
+                onClick={() => {
+                  setSortMode(opt.value);
+                  clarityEvent(`feed_sort_${opt.value}`);
+                }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className={styles.filterControls}>
+          <input
+            type="search"
+            value={filterQuery}
+            onChange={(e) => setFilterQuery(e.target.value)}
+            placeholder="Filter feed..."
+            aria-label="Filter loaded stories by title, domain, or author"
+            className={styles.filterInput}
+          />
+          {!disableReadFilter && (readInFeedCount > 0 || hideRead) && (
+            <button
+              type="button"
+              className={styles.readBarBtn}
+              data-active={hideRead ? "true" : undefined}
+              aria-pressed={hideRead}
+              onClick={() => setHideRead(!hideRead)}
+            >
+              {hideRead
+                ? `Unread (${readInFeedCount} read hidden)`
+                : `Hide read (${readInFeedCount})`}
+            </button>
+          )}
+          {!disableReadFilter && readInFeedCount > 0 && hideRead && (
             <button
               type="button"
               className={styles.readBarLink}
               onClick={() => clearReadHistory()}
             >
-              Clear read history
+              Clear read
+            </button>
+          )}
+          {filteredOutCount > 0 && (
+            <button
+              type="button"
+              className={styles.filteredPill}
+              data-active={showFiltered ? "true" : undefined}
+              aria-pressed={showFiltered}
+              onClick={() => setShowFiltered((prev) => !prev)}
+            >
+              {showFiltered
+                ? `Showing ${filteredOutCount} hidden/muted`
+                : `${filteredOutCount} hidden/muted`}
+            </button>
+          )}
+          {filters.hiddenCount > 0 && showFiltered && (
+            <button
+              type="button"
+              className={styles.clearHiddenBtn}
+              onClick={() => {
+                clearHiddenStories();
+                clearUndoToast();
+                setShowFiltered(false);
+              }}
+            >
+              Clear hidden
             </button>
           )}
         </div>
-      )}
+      </div>
 
-      {!disableReadFilter && hideRead && displayedItems.length === 0 && allItems.length > 0 ? (
-        <div className={styles.allReadNotice}>
-          <p>You have read all {allItems.length} loaded stories in this feed.</p>
+      {displayedEntries.length === 0 && allItems.length > 0 ? (
+        <div className={styles.emptyFilter}>
+          <p>
+            {trimmedQuery
+              ? "No stories match your current filter."
+              : !disableReadFilter && hideRead
+                ? `You have read all ${allItems.length} loaded stories in this feed.`
+                : "No stories match your current filter."}
+          </p>
           <button
             type="button"
-            className={styles.readBarBtn}
-            onClick={() => setHideRead(false)}
+            className={styles.resetFilterBtn}
+            onClick={() => {
+              if (trimmedQuery) {
+                setFilterQuery("");
+              } else if (!disableReadFilter && hideRead) {
+                setHideRead(false);
+              } else {
+                setShowFiltered(true);
+              }
+            }}
           >
-            Show read stories
+            {trimmedQuery
+              ? "Clear search filter"
+              : !disableReadFilter && hideRead
+                ? "Show read stories"
+                : "Show hidden/muted stories"}
           </button>
         </div>
       ) : (
@@ -655,13 +837,16 @@ export default function StoryList({
           data-dim-visited={String(settings.dimVisited)}
           data-clarity-unmask="true"
         >
-          {visibleEntries.map(({ item, rank }, index) => (
+          {visibleEntries.map(({ item, rank, filtered }, idx) => (
             <NewsItem
               key={item.id}
               item={item}
               rank={rank}
-              storyIndex={index}
-              selected={index === selectedIndex}
+              visualIndex={idx}
+              storyIndex={idx}
+              selected={idx === selectedIndex}
+              isHidden={filters.hiddenIds.has(item.id)}
+              isFiltered={filtered}
               mobileView={settings.mobileView}
               density={settings.density}
               dimVisited={settings.dimVisited}
@@ -671,6 +856,8 @@ export default function StoryList({
               onToggleBookmark={handleToggleBookmark}
               onMarkRead={handleMarkRead}
               onToggleRead={handleToggleRead}
+              onHide={handleHideStory}
+              onUnhide={handleUnhideStory}
               onHoverEnter={handleHoverEnter}
               onHoverMove={handleHoverMove}
               onHoverLeave={handleHoverLeave}
@@ -679,6 +866,23 @@ export default function StoryList({
           ))}
         </ol>
       )}
+
+      <div role="status" aria-live="polite">
+        {undoHidden && (
+          <div className={styles.undoToast}>
+            <span className={styles.undoText}>
+              Hid &ldquo;{undoHidden.title}&rdquo;
+            </span>
+            <button
+              type="button"
+              className={styles.undoBtn}
+              onClick={handleUndoHide}
+            >
+              UNDO
+            </button>
+          </div>
+        )}
+      </div>
 
       <div ref={loadTriggerRef} className={pageStyles.loadMore}>
         <div

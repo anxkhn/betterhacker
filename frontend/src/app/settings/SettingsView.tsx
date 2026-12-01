@@ -15,6 +15,14 @@ import {
   useSettings,
 } from '@/lib/settings';
 import { clarityEvent, initClarity } from '@/lib/clarity';
+import {
+  addMutedKeyword,
+  clearHiddenStories,
+  muteDomain,
+  removeMutedKeyword,
+  unmuteDomain,
+  useFilters,
+} from '@/lib/filters';
 
 const MAX_STAGE_WIDTH = PREVIEW_DIMENSIONS.xl.width;
 const MAX_STAGE_HEIGHT = PREVIEW_DIMENSIONS.xl.height;
@@ -58,8 +66,11 @@ function ToggleSwitch({ id, labelId, checked, onToggle }: ToggleSwitchProps) {
 
 export default function SettingsView() {
   const settings = useSettings();
+  const filters = useFilters();
   const stageViewportRef = useRef<HTMLDivElement>(null);
   const [stageWidth, setStageWidth] = useState<number>(MAX_STAGE_WIDTH);
+  const [domainInput, setDomainInput] = useState('');
+  const [keywordInput, setKeywordInput] = useState('');
 
   useEffect(() => {
     initClarity();
@@ -447,6 +458,131 @@ export default function SettingsView() {
                 updateSetting('prefetchPreviews', !settings.prefetchPreviews)
               }
             />
+          </div>
+        </div>
+      </section>
+
+      <section className={styles.section} aria-labelledby="section-content-filters">
+        <div className={styles.sectionHeader}>
+          <h2 id="section-content-filters" className={styles.sectionTitle}>
+            Content filters
+          </h2>
+        </div>
+
+        <div className={styles.filterBlock}>
+          <div className={styles.rowText}>
+            <label htmlFor="mute-domain-input" className={styles.rowLabel}>
+              Muted domains
+            </label>
+            <p className={styles.rowDesc}>
+              Hide stories from specific domains (for example, paywalled or noisy sites).
+            </p>
+          </div>
+          <form
+            className={styles.filterForm}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (muteDomain(domainInput)) {
+                setDomainInput('');
+              }
+            }}
+          >
+            <input
+              id="mute-domain-input"
+              type="text"
+              value={domainInput}
+              onChange={(e) => setDomainInput(e.target.value)}
+              placeholder="e.g. bloomberg.com"
+              className={styles.filterField}
+            />
+            <button type="submit" className={styles.filterAddBtn}>
+              MUTE
+            </button>
+          </form>
+          {filters.mutedDomains.length > 0 && (
+            <div className={styles.chipList}>
+              {filters.mutedDomains.map((domain) => (
+                <button
+                  key={domain}
+                  type="button"
+                  className={styles.chip}
+                  aria-label={`Unmute domain ${domain}`}
+                  onClick={() => unmuteDomain(domain)}
+                >
+                  <span>{domain}</span>
+                  <span aria-hidden="true">×</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className={styles.filterBlock}>
+          <div className={styles.rowText}>
+            <label htmlFor="mute-keyword-input" className={styles.rowLabel}>
+              Muted keywords
+            </label>
+            <p className={styles.rowDesc}>
+              Hide stories whose titles contain any of these words or phrases.
+            </p>
+          </div>
+          <form
+            className={styles.filterForm}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (addMutedKeyword(keywordInput)) {
+                setKeywordInput('');
+              }
+            }}
+          >
+            <input
+              id="mute-keyword-input"
+              type="text"
+              value={keywordInput}
+              onChange={(e) => setKeywordInput(e.target.value)}
+              placeholder="e.g. crypto"
+              className={styles.filterField}
+            />
+            <button type="submit" className={styles.filterAddBtn}>
+              MUTE
+            </button>
+          </form>
+          {filters.mutedKeywords.length > 0 && (
+            <div className={styles.chipList}>
+              {filters.mutedKeywords.map((kw) => (
+                <button
+                  key={kw}
+                  type="button"
+                  className={styles.chip}
+                  aria-label={`Remove muted keyword ${kw}`}
+                  onClick={() => removeMutedKeyword(kw)}
+                >
+                  <span>{kw}</span>
+                  <span aria-hidden="true">×</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className={styles.row}>
+          <div className={styles.rowText}>
+            <span className={styles.rowLabel}>Hidden stories</span>
+            <p className={styles.rowDesc}>
+              {filters.hiddenCount === 0
+                ? 'No individually hidden stories.'
+                : `${filters.hiddenCount} ${filters.hiddenCount === 1 ? 'story' : 'stories'} hidden from feeds.`}
+            </p>
+          </div>
+          <div className={styles.rowControl}>
+            <button
+              type="button"
+              className={styles.filterAddBtn}
+              disabled={filters.hiddenCount === 0}
+              onClick={() => clearHiddenStories()}
+            >
+              CLEAR HIDDEN
+            </button>
           </div>
         </div>
       </section>
