@@ -249,6 +249,7 @@ export default function ItemView() {
   const [collapsedIds, setCollapsedIds] = useState<Set<number>>(new Set());
   const [highlightedId, setHighlightedId] = useState<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
+  const lastJumpedTopIdRef = useRef<number | null>(null);
   const [previewState, setPreviewState] = useState<{
     itemId: number;
     src: string | null;
@@ -381,13 +382,23 @@ export default function ItemView() {
     const headerHeight =
       document.querySelector('header')?.getBoundingClientRect().height ?? 76;
     const threshold = headerHeight + 16;
-    const nextNode = topNodes.find(
+    let nextIdx = topNodes.findIndex(
       (node) => node.getBoundingClientRect().top > threshold
     );
-    const target = nextNode ?? topNodes[0];
-    const idStr = target.id.replace(/^comment-/, '');
-    const targetId = Number(idStr);
+    if (nextIdx === -1) {
+      nextIdx = 0;
+    } else if (
+      Number(topNodes[nextIdx].id.replace(/^comment-/, '')) ===
+      lastJumpedTopIdRef.current
+    ) {
+      // Near the bottom of the document, scroll clamping can keep the previous
+      // target below the header threshold; advance explicitly so the FAB never stalls.
+      nextIdx = (nextIdx + 1) % topNodes.length;
+    }
+    const target = topNodes[nextIdx];
+    const targetId = Number(target.id.replace(/^comment-/, ''));
     if (Number.isSafeInteger(targetId) && targetId > 0) {
+      lastJumpedTopIdRef.current = targetId;
       handleJumpToComment(targetId);
     }
   }, [handleJumpToComment]);
