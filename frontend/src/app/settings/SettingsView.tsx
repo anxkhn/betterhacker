@@ -5,9 +5,11 @@ import Link from 'next/link';
 import styles from './page.module.css';
 import {
   FeedDensity,
+  FontSize,
   MobileViewMode,
   PREVIEW_DIMENSIONS,
   PREVIEW_SIZE_ORDER,
+  ThemeMode,
   isDefaultSettings,
   resetSettings,
   syncSettingsToClarity,
@@ -28,6 +30,18 @@ const MOBILE_VIEW_OPTIONS: readonly { value: MobileViewMode; label: string }[] =
 const DENSITY_OPTIONS: readonly { value: FeedDensity; label: string }[] = [
   { value: 'comfortable', label: 'Comfortable' },
   { value: 'compact', label: 'Compact' },
+];
+
+const THEME_OPTIONS: readonly { value: ThemeMode; label: string }[] = [
+  { value: 'dark', label: 'Dark' },
+  { value: 'light', label: 'Light' },
+  { value: 'system', label: 'System' },
+];
+
+const FONT_SIZE_OPTIONS: readonly { value: FontSize; label: string }[] = [
+  { value: 'sm', label: 'Small' },
+  { value: 'md', label: 'Default' },
+  { value: 'lg', label: 'Large' },
 ];
 
 interface ToggleSwitchProps {
@@ -305,6 +319,76 @@ export default function SettingsView() {
           <h2 id="section-feed-reading" className={styles.sectionTitle}>
             Feed &amp; Reading
           </h2>
+        </div>
+
+        <div className={styles.row}>
+          <div className={styles.rowText}>
+            <span id="label-theme" className={styles.rowLabel}>
+              Appearance
+            </span>
+            <p className={styles.rowDesc}>
+              Switch between dark, light paper, or follow your system preference.
+            </p>
+          </div>
+          <div className={styles.rowControl}>
+            <div
+              className={styles.segmented}
+              role="radiogroup"
+              aria-labelledby="label-theme"
+            >
+              {THEME_OPTIONS.map((opt) => {
+                const active = settings.theme === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={styles.segmentBtn}
+                    data-active={active ? 'true' : undefined}
+                    onClick={() => updateSetting('theme', opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className={styles.row}>
+          <div className={styles.rowText}>
+            <span id="label-font-size" className={styles.rowLabel}>
+              Text size
+            </span>
+            <p className={styles.rowDesc}>
+              Scale story headlines, metadata, and comments across the app.
+            </p>
+          </div>
+          <div className={styles.rowControl}>
+            <div
+              className={styles.segmented}
+              role="radiogroup"
+              aria-labelledby="label-font-size"
+            >
+              {FONT_SIZE_OPTIONS.map((opt) => {
+                const active = settings.fontSize === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={styles.segmentBtn}
+                    data-active={active ? 'true' : undefined}
+                    onClick={() => updateSetting('fontSize', opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
         <div className={styles.row}>

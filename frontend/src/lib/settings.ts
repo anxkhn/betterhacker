@@ -4,6 +4,8 @@ import { clarityEvent, clarityTag } from '@/lib/clarity';
 export type PreviewSize = 'sm' | 'md' | 'lg' | 'xl';
 export type MobileViewMode = 'previews' | 'compact' | 'none';
 export type FeedDensity = 'comfortable' | 'compact';
+export type ThemeMode = 'dark' | 'light' | 'system';
+export type FontSize = 'sm' | 'md' | 'lg';
 
 export interface PreviewDimensions {
   width: number;
@@ -26,6 +28,8 @@ export interface BetterHackerSettings {
   hoverPreviews: boolean;
   mobileView: MobileViewMode;
   density: FeedDensity;
+  theme: ThemeMode;
+  fontSize: FontSize;
   openInNewTab: boolean;
   dimVisited: boolean;
   prefetchPreviews: boolean;
@@ -36,6 +40,8 @@ export const DEFAULT_SETTINGS: BetterHackerSettings = {
   hoverPreviews: true,
   mobileView: 'previews',
   density: 'comfortable',
+  theme: 'dark',
+  fontSize: 'md',
   openInNewTab: true,
   dimVisited: true,
   prefetchPreviews: true,
@@ -47,6 +53,14 @@ const SETTINGS_CHANGE_EVENT = 'betterhacker:settings-change';
 
 let cachedRaw: string | null | undefined = undefined;
 let cachedSettings: BetterHackerSettings = DEFAULT_SETTINGS;
+
+function isThemeMode(value: unknown): value is ThemeMode {
+  return value === 'dark' || value === 'light' || value === 'system';
+}
+
+function isFontSize(value: unknown): value is FontSize {
+  return value === 'sm' || value === 'md' || value === 'lg';
+}
 
 function isMobileViewMode(value: unknown): value is MobileViewMode {
   return value === 'previews' || value === 'compact' || value === 'none';
@@ -83,6 +97,8 @@ function parseSettings(raw: string | null): BetterHackerSettings {
         parsed.density === 'compact' || parsed.density === 'comfortable'
           ? parsed.density
           : DEFAULT_SETTINGS.density,
+      theme: isThemeMode(parsed.theme) ? parsed.theme : DEFAULT_SETTINGS.theme,
+      fontSize: isFontSize(parsed.fontSize) ? parsed.fontSize : DEFAULT_SETTINGS.fontSize,
       openInNewTab:
         typeof parsed.openInNewTab === 'boolean'
           ? parsed.openInNewTab
@@ -146,6 +162,8 @@ export function isDefaultSettings(settings: BetterHackerSettings): boolean {
     settings.hoverPreviews === DEFAULT_SETTINGS.hoverPreviews &&
     settings.mobileView === DEFAULT_SETTINGS.mobileView &&
     settings.density === DEFAULT_SETTINGS.density &&
+    settings.theme === DEFAULT_SETTINGS.theme &&
+    settings.fontSize === DEFAULT_SETTINGS.fontSize &&
     settings.openInNewTab === DEFAULT_SETTINGS.openInNewTab &&
     settings.dimVisited === DEFAULT_SETTINGS.dimVisited &&
     settings.prefetchPreviews === DEFAULT_SETTINGS.prefetchPreviews
@@ -159,6 +177,8 @@ export function syncSettingsToClarity(
   clarityTag('setting_previewSize', settings.previewSize);
   clarityTag('setting_hoverPreviews', String(settings.hoverPreviews));
   clarityTag('setting_density', settings.density);
+  clarityTag('setting_theme', settings.theme);
+  clarityTag('setting_fontSize', settings.fontSize);
   clarityTag('setting_openInNewTab', String(settings.openInNewTab));
   clarityTag('setting_dimVisited', String(settings.dimVisited));
   clarityTag('setting_prefetchPreviews', String(settings.prefetchPreviews));

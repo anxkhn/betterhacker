@@ -20,6 +20,7 @@ export type { MobileViewMode } from '@/lib/settings';
 
 const NAV = [
   { label: 'new', href: '/new' },
+  { label: 'past', href: '/past' },
   { label: 'best', href: '/best' },
   { label: 'ask', href: '/ask' },
   { label: 'show', href: '/show' },

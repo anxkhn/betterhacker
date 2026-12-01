@@ -609,6 +609,54 @@ export async function searchHN(options: {
   };
 }
 
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export async function getPastStories(
+  day: string,
+  page = 0,
+  signal?: AbortSignal
+): Promise<{ items: HNItem[]; hasMore: boolean; totalHits: number }> {
+  if (!ISO_DAY_RE.test(day)) {
+    throw new Error('Invalid date format; expected YYYY-MM-DD');
+  }
+  const startMs = Date.parse(`${day}T00:00:00Z`);
+  if (!Number.isFinite(startMs)) {
+    throw new Error('Invalid calendar date');
+  }
+  const startSec = Math.floor(startMs / 1000);
+  const endSec = startSec + 86400;
+
+  const res = await searchHN({
+    tags: 'story',
+    numericFilters: `created_at_i>=${startSec},created_at_i<${endSec}`,
+    sort: 'relevance',
+    page,
+    hitsPerPage: 30,
+    signal,
+  });
+
+  const items: HNItem[] = res.hits
+    .filter((h) => Boolean(h.title))
+    .map((h) => ({
+      id: h.id,
+      title: h.title!,
+      points: h.points ?? 0,
+      user: h.author || 'unknown',
+      time: h.time,
+      time_ago: timeAgo(h.time),
+      comments_count: h.commentsCount ?? 0,
+      type: h.type,
+      url: h.url || `https://news.ycombinator.com/item?id=${h.id}`,
+      domain: h.domain || 'news.ycombinator.com',
+    }));
+
+  return {
+    items,
+    hasMore: res.page + 1 < res.nbPages,
+    totalHits: res.nbHits,
+  };
+}
+
 export function timeAgo(time: number): string {
   const between = Math.max(0, Date.now() / 1000 - Number(time));
   if (between < 60) {
