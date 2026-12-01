@@ -607,6 +607,95 @@
   .switchBtn:not([data-checked='true']):hover .switchThumb {
     background: var(--text-primary);
   }
+
+  .filterAddBtn:not(:disabled):hover,
+  .chip:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+}
+
+.filterBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1.125rem 1.25rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.filterForm {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.filterField {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 0.75rem;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+}
+
+.filterField:focus {
+  border-color: var(--accent);
+}
+
+.filterField::placeholder {
+  color: var(--text-muted);
+}
+
+.filterAddBtn {
+  height: 36px;
+  padding: 0 0.875rem;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  transition: border-color 150ms ease, color 150ms ease;
+}
+
+.filterAddBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.chipList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  transition: border-color 150ms ease, color 150ms ease;
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+  .filterField {
+    height: 44px;
+    font-size: 16px;
+  }
+
+  .filterAddBtn,
+  .chip {
+    min-height: 44px;
+  }
 }
 
 /* Keep 1:1 preview rendering at 720px+ viewports */
