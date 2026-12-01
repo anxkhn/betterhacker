@@ -1,0 +1,671 @@
+.page {
+  width: 100%;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 4rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.topBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.backLink,
+.hnLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 44px;
+  padding: 0 0.875rem;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  transition:
+    border-color 150ms var(--ease-out),
+    color 150ms var(--ease-out),
+    transform 120ms var(--ease-out);
+}
+
+.hnLink {
+  color: var(--text-secondary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .backLink:hover,
+  .hnLink:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+}
+
+.backLink:active,
+.hnLink:active {
+  transform: scale(0.97);
+}
+
+.status {
+  padding: 4rem 1.5rem;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+  color: var(--text-secondary);
+}
+
+.errorBox {
+  padding: 3rem 1.5rem;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.25rem;
+  text-align: center;
+}
+
+.errorText {
+  font-family: var(--font-mono);
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+}
+
+.retryBtn {
+  min-height: 44px;
+  padding: 0.5rem 1.25rem;
+  border: 1px solid var(--border-color);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  transition:
+    background 150ms,
+    border-color 150ms,
+    color 150ms,
+    transform 120ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .retryBtn:hover {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--ink-inverse);
+  }
+}
+
+.retryBtn:active {
+  transform: scale(0.97);
+}
+
+.heroCard {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+}
+
+.contextBar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.kicker {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+}
+
+.contextLink {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .contextLink:hover {
+    color: var(--text-primary);
+  }
+}
+
+.deletedBanner {
+  padding: 0.65rem 0.875rem;
+  border: 1px solid var(--border-color);
+  background: var(--surface-elevated);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.titleBlock {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.title {
+  font-size: 1.375rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.titleLink {
+  transition: color 150ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .titleLink:hover {
+    color: var(--accent);
+  }
+}
+
+.domainLink {
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  color: var(--text-muted);
+  transition: color 150ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .domainLink:hover {
+    color: var(--accent);
+    text-decoration: underline;
+  }
+}
+
+.meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.meta > * + *::before {
+  content: '·';
+  margin-right: 0.4rem;
+  color: var(--text-muted);
+}
+
+.metaPoints {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--accent);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.metaItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.metaCount {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.metaSep {
+  color: var(--text-muted);
+}
+
+.metaLink {
+  color: var(--text-primary);
+  transition: color 150ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .metaLink:hover {
+    color: var(--accent);
+    text-decoration: underline;
+  }
+}
+
+.heroTop {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.heroTopWithPreview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 1.25rem;
+  align-items: start;
+}
+
+.heroMain {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.previewCard {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--border-color);
+  border-radius: 16px;
+  corner-shape: squircle;
+  overflow: hidden;
+  background: var(--bg-primary);
+  transition: border-color 150ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .previewCard:hover {
+    border-color: var(--accent);
+  }
+}
+
+.previewImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+
+.previewBadge {
+  position: absolute;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.3rem 0.6rem;
+  background: rgba(5, 5, 5, 0.88);
+  border: 1px solid var(--border-color);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  backdrop-filter: blur(6px);
+}
+
+.storyBody {
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.pollList {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.pollOption {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.pollHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.pollText {
+  font-size: 0.9rem;
+}
+
+.pollPoints {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--accent);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.pollBarTrack {
+  height: 4px;
+  background: var(--surface-elevated);
+  overflow: hidden;
+}
+
+.pollBarFill {
+  height: 100%;
+  background: var(--accent);
+}
+
+.commentsSection {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.commentsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding-bottom: 0.625rem;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.commentsHeading {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.commentsControls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+}
+
+.segmentBtn {
+  min-height: 36px;
+  padding: 0 0.75rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  transition: background 150ms, color 150ms;
+}
+
+.segmentBtn + .segmentBtn {
+  border-left: 1px solid var(--border-color);
+}
+
+.segmentBtn[data-active='true'] {
+  background: var(--accent);
+  color: var(--ink-inverse);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .segmentBtn:not([data-active='true']):hover {
+    background: #181818;
+    color: var(--text-primary);
+  }
+}
+
+.actionBtn {
+  min-height: 36px;
+  padding: 0 0.75rem;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  transition: border-color 150ms, color 150ms, transform 120ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .actionBtn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+}
+
+.actionBtn:active {
+  transform: scale(0.97);
+}
+
+.emptyComments {
+  padding: 2.5rem 1rem;
+  text-align: center;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.commentList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.comment {
+  padding-top: 0.75rem;
+}
+
+.comment[data-depth='0'] {
+  padding: 0.875rem 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.commentMeta {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.collapseBtn {
+  flex: none;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 0.3rem;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1;
+  transition: border-color 150ms, color 150ms;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .collapseBtn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+}
+
+.commentAuthor {
+  color: var(--text-primary);
+  font-weight: 700;
+  transition: color 150ms;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .commentAuthor:hover {
+    color: var(--accent);
+    text-decoration: underline;
+  }
+}
+
+.commentAuthorMuted {
+  color: var(--text-muted);
+}
+
+.opBadge {
+  padding: 0.05rem 0.35rem;
+  background: var(--accent);
+  color: var(--ink-inverse);
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.commentTime {
+  color: var(--text-muted);
+  transition: color 150ms;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .commentTime:hover {
+    color: var(--text-primary);
+    text-decoration: underline;
+  }
+}
+
+.collapsedHint {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.commentBodyWrap {
+  display: flex;
+  gap: 0.4rem;
+  margin-top: 0.45rem;
+  padding-left: 0;
+}
+
+.threadRail {
+  flex: none;
+  width: 22px;
+  position: relative;
+  padding: 0;
+  cursor: pointer;
+}
+
+.threadRail::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 10px;
+  width: 2px;
+  background: var(--border-subtle);
+  transition: background-color 150ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .threadRail:hover::before {
+    background: var(--accent);
+  }
+}
+
+.commentContent {
+  flex: 1;
+  min-width: 0;
+}
+
+.commentText {
+  font-size: 0.9375rem;
+  line-height: 1.6;
+}
+
+.deletedText {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.commentChildren {
+  margin-top: 0.35rem;
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+  .segmentBtn,
+  .actionBtn {
+    min-height: 44px;
+  }
+
+  .collapseBtn {
+    min-width: 32px;
+    height: 32px;
+    font-size: 0.75rem;
+  }
+
+  .threadRail {
+    width: 20px;
+  }
+
+  .threadRail::before {
+    left: 9px;
+  }
+}
+
+@media (max-width: 768px) {
+  .page {
+    padding: 1rem 0.75rem 3rem;
+  }
+
+  .heroCard {
+    padding: 1rem;
+  }
+
+  .heroTopWithPreview {
+    grid-template-columns: 1fr;
+    gap: 0.875rem;
+  }
+
+  .title {
+    font-size: 1.1875rem;
+  }
+
+  .metaLink,
+  .domainLink,
+  .commentAuthor,
+  .commentTime {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 0.125rem;
+    margin: -0.625rem 0;
+  }
+
+  .comment[data-depth='6'] > .commentBodyWrap {
+    gap: 0.25rem;
+  }
+
+  .comment[data-depth='6'] > .commentBodyWrap > .threadRail {
+    width: 8px;
+  }
+
+  .comment[data-depth='6'] > .commentBodyWrap > .threadRail::before {
+    left: 3px;
+  }
+}

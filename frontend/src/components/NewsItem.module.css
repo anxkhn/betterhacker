@@ -71,11 +71,13 @@
   transition: color 150ms ease;
 }
 
-.domain {
+.domain,
+.domainLink {
   font-size: 0.875rem;
   color: var(--text-muted);
   font-family: var(--font-mono);
   overflow-wrap: anywhere;
+  transition: color 150ms ease;
 }
 
 .meta {
@@ -153,7 +155,8 @@
     color: var(--accent);
   }
 
-  .metaLink:hover {
+  .metaLink:hover,
+  .domainLink:hover {
     text-decoration: underline;
     color: var(--text-primary);
   }

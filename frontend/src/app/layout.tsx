@@ -104,6 +104,7 @@ export default function RootLayout({
     <html lang="en" className={`${mono.variable} ${sans.variable}`}>
       <head>
         <link rel="preconnect" href="https://hacker-news.firebaseio.com" />
+        <link rel="preconnect" href="https://hn.algolia.com" />
         {previewOrigin && <link rel="preconnect" href={previewOrigin} />}
         <script
           type="application/ld+json"

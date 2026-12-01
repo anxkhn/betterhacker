@@ -31,19 +31,30 @@
 <br />
 
 > [!NOTE]
-> BetterHacker is a read-only Hacker News client. Links, user profiles, search (Algolia), and comment threads open directly on `news.ycombinator.com`.
+> BetterHacker is a read-only Hacker News client. All six feeds (`/`, `/new`, `/best`, `/ask`, `/show`, `/jobs`), nested discussions (`/item?id=...`), user profiles (`/user?id=...`), Algolia search (`/search?q=...`), domain feeds (`/from?site=...`), and preferences (`/settings`) render natively inside the app.
 
 ## Features
 
 | Area | What it does |
 | --- | --- |
-| **Desktop hover previews** | Row-anchored `400x225` WebP previews with squircle corners (`corner-shape: squircle`), locked on the Y axis per row with a bounded horizontal glide corridor and zero flicker between rows. |
+| **Desktop hover previews** | Row-anchored WebP previews (configurable S/M/L/XL in `/settings`) with squircle corners (`corner-shape: squircle`), locked on the Y axis per row with a bounded horizontal glide corridor and zero flicker between rows. |
 | **Mobile inline & lightbox UX** | Legible `16:9` previews right beneath each title while scrolling, an icon toggle to switch between Previews and Compact mode, in-header search, and a swipeable tap-to-zoom `<dialog>` lightbox. |
-| **500-story background preloading** | Hydrates the top 500 HN stories in memory in bounded waves after first paint, paired with sequential waterfall image prefetching ahead of your scroll position. |
+| **Complete native HN navigation** | Browse `top`, `new`, `best`, `ask`, `show`, and `jobs` feeds, open nested collapsible comment threads with inline page previews (`/item?id=...`), inspect user profiles and submission history (`/user?id=...`), search all of HN via Algolia (`/search?q=...`), and filter stories by domain (`/from?site=...`). |
+| **500-story background preloading** | Hydrates up to 500 HN stories per feed in memory in bounded waves after first paint, paired with sequential waterfall image prefetching ahead of your scroll position. |
 | **Clean captures at 125% zoom** | Runs uBlock Origin Lite (with annoyances rulesets), 1Hosts Xtra ad/tracker blocking on third-party subresources, CMP/cookie-banner suppression, and native 125% tab zoom. |
 | **Browser-free PDF previews** | Detects `.pdf` URLs and `application/pdf` responses and renders page 1 directly to WebP via `pdftoppm` or Ghostscript + `ffmpeg` without launching Chromium. |
 | **WAF & X.com share cards** | Detects Cloudflare challenges, bot walls, and X.com login walls via headers, redirects, and DOM signatures, rendering clean `1280x720` Twitter oEmbed or OG metadata cards instead of error screens. |
 | **Observability** | Exposes `/api/status` and `/healthz` with live `preview_coverage`, `missing_previews`, and a cumulative `failed-domains.json` / `failed-sites.jsonl` ledger for future crawler improvements. |
+
+## Screenshots
+
+| Discussion threads (`/item?id=...`) | User profiles (`/user?id=...`) |
+| --- | --- |
+| ![BetterHacker native discussion thread with inline preview](docs/screenshots/discussion.png) | ![BetterHacker native user profile page](docs/screenshots/user-profile.png) |
+
+| Native search (`/search?q=...`) | Domain feeds (`/from?site=...`) |
+| --- | --- |
+| ![BetterHacker native Algolia search](docs/screenshots/search.png) | ![BetterHacker native domain submissions feed](docs/screenshots/from-domain.png) |
 
 ## Architecture
 

@@ -46,9 +46,10 @@ try {
   assert.equal(home.headers['referrer-policy'], 'no-referrer');
   assert.ok(home.headers['permissions-policy']);
   const csp = home.headers['content-security-policy'];
-  assert.ok(csp.includes('form-action https://hn.algolia.com'));
+  assert.ok(csp.includes("form-action 'self'"));
   assert.ok(csp.includes("img-src 'self' data:"));
   assert.ok(csp.includes('https://hacker-news.firebaseio.com'));
+  assert.ok(csp.includes('https://hn.algolia.com'));
   assert.ok(!csp.split(';').find(value => value.trim().startsWith('script-src')).includes('unsafe-inline'));
   for (const match of home.body.toString().matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
     if (!/\bsrc\s*=/i.test(match[1])) {

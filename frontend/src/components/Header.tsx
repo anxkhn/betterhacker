@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   Search,
   X,
@@ -30,13 +30,26 @@ const MOBILE_NAV = [{ label: 'top', href: '/' }, ...NAV] as const;
 
 export default function Header() {
   const pathname = usePathname();
+  const router = useRouter();
   const normalizedPath = (pathname ?? '').replace(/\/$/, '') || '/';
   const isSettingsPage = normalizedPath === '/settings';
+  const isFeedPage =
+    normalizedPath === '/' ||
+    NAV.some((item) => item.href === normalizedPath);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
 
   const { mobileView } = useSettings();
+
+  const handleSearchSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const formData = new FormData(e.currentTarget);
+    const q = String(formData.get('q') ?? '').trim();
+    clarityEvent('search_submit_header');
+    setSearchOpen(false);
+    router.push(q ? `/search?q=${encodeURIComponent(q)}` : '/search');
+  };
 
   const setMobileView = (next: MobileViewMode) => {
     if (next === mobileView) return;
@@ -86,7 +99,7 @@ export default function Header() {
         </nav>
 
         <div className={styles.actions}>
-          {!isSettingsPage && (
+          {isFeedPage && (
             <div
               className={styles.viewToggle}
               role="group"
@@ -137,12 +150,9 @@ export default function Header() {
 
           <form
             className={styles.search}
-            action="https://hn.algolia.com/"
-            method="get"
-            target="_blank"
-            rel="noopener noreferrer"
+            role="search"
             data-clarity-mask="true"
-            onSubmit={() => clarityEvent('search_submit_header')}
+            onSubmit={handleSearchSubmit}
           >
             <Search size={14} className={styles.searchIcon} aria-hidden="true" />
             <input
@@ -211,12 +221,9 @@ export default function Header() {
         <div id="mobile-search-bar" className={styles.mobileSearchDrawer}>
           <form
             className={styles.mobileSearchForm}
-            action="https://hn.algolia.com/"
-            method="get"
-            target="_blank"
-            rel="noopener noreferrer"
+            role="search"
             data-clarity-mask="true"
-            onSubmit={() => clarityEvent('search_submit_header')}
+            onSubmit={handleSearchSubmit}
           >
             <Search size={16} className={styles.searchIcon} aria-hidden="true" />
             <input
