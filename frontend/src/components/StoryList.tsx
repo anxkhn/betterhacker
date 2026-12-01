@@ -10,13 +10,14 @@ import {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
+import Link from "next/link";
 import Image from "next/image";
 import { X } from "lucide-react";
 import { useIntersectionObserver } from "../hooks/useIntersectionObserver";
 import { usePrefetchImages } from "../hooks/usePrefetchImages";
 import NewsItem, { type LightboxTrigger } from "./NewsItem";
 import { PREVIEW_DIMENSIONS, useSettings } from "@/lib/settings";
-import { HNItem } from "../hn-api";
+import { isHnItemUrl, HNItem } from "../hn-api";
 import { R2_BUCKET_URL } from "@/config";
 import { shotKeyForUrl } from "@/shot-key";
 import { clarityEvent, clarityTag, clarityUpgrade } from "@/lib/clarity";
@@ -514,13 +515,16 @@ export default function StoryList({
 
   const activeDomain =
     activeLightbox?.item.domain || "news.ycombinator.com";
-  const activeArticleUrl =
-    activeLightbox?.item.url ||
-    (activeLightbox
-      ? `https://news.ycombinator.com/item?id=${activeLightbox.item.id}`
-      : "");
+  const activeIsSelfPost = activeLightbox
+    ? isHnItemUrl(activeLightbox.item.url)
+    : false;
+  const activeArticleUrl = activeLightbox
+    ? activeIsSelfPost
+      ? `/item?id=${activeLightbox.item.id}`
+      : activeLightbox.item.url!
+    : "";
   const activeCommentsUrl = activeLightbox
-    ? `https://news.ycombinator.com/item?id=${activeLightbox.item.id}`
+    ? `/item?id=${activeLightbox.item.id}`
     : "";
 
   return (
@@ -778,24 +782,38 @@ export default function StoryList({
               </span>
             </div>
             <div className={styles.shotDialogActions}>
-              <a
-                href={activeArticleUrl}
-                target={settings.openInNewTab ? "_blank" : undefined}
-                rel={settings.openInNewTab ? "noopener noreferrer" : undefined}
-                className={styles.shotDialogLink}
-                onClick={() => clarityEvent("lightbox_open_article")}
-              >
-                Article
-              </a>
-              <a
+              {activeIsSelfPost ? (
+                <Link
+                  href={activeArticleUrl}
+                  className={styles.shotDialogLink}
+                  onClick={() => {
+                    clarityEvent("lightbox_open_article");
+                    dialogRef.current?.close();
+                  }}
+                >
+                  Post
+                </Link>
+              ) : (
+                <a
+                  href={activeArticleUrl}
+                  target={settings.openInNewTab ? "_blank" : undefined}
+                  rel={settings.openInNewTab ? "noopener noreferrer" : undefined}
+                  className={styles.shotDialogLink}
+                  onClick={() => clarityEvent("lightbox_open_article")}
+                >
+                  Article
+                </a>
+              )}
+              <Link
                 href={activeCommentsUrl}
-                target={settings.openInNewTab ? "_blank" : undefined}
-                rel={settings.openInNewTab ? "noopener noreferrer" : undefined}
                 className={styles.shotDialogLink}
-                onClick={() => clarityEvent("lightbox_open_comments")}
+                onClick={() => {
+                  clarityEvent("lightbox_open_comments");
+                  dialogRef.current?.close();
+                }}
               >
                 Comments
-              </a>
+              </Link>
             </div>
           </div>
         )}

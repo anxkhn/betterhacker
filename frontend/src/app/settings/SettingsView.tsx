@@ -387,7 +387,7 @@ export default function SettingsView() {
               Open links in new tab
             </label>
             <p className={styles.rowDesc}>
-              Open story articles and comment threads in a separate browser tab.
+              Open external story articles in a separate browser tab.
             </p>
           </div>
           <div className={styles.rowControl}>

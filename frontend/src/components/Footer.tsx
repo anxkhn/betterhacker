@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from 'next/navigation';
 import styles from './Footer.module.css';
 import { clarityEvent } from '@/lib/clarity';
 
@@ -15,6 +16,16 @@ const LINKS = [
 ];
 
 export default function Footer() {
+  const router = useRouter();
+
+  const handleSearch = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const formData = new FormData(e.currentTarget);
+    const q = String(formData.get('q') ?? '').trim();
+    clarityEvent('search_submit_footer');
+    router.push(q ? `/search?q=${encodeURIComponent(q)}` : '/search');
+  };
+
   return (
     <footer className={styles.footer}>
       <div className={styles.container}>
@@ -33,12 +44,9 @@ export default function Footer() {
         </div>
         <form
           className={styles.searchBar}
-          action="https://hn.algolia.com/"
-          method="get"
-          target="_blank"
-          rel="noopener noreferrer"
+          role="search"
           data-clarity-mask="true"
-          onSubmit={() => clarityEvent('search_submit_footer')}
+          onSubmit={handleSearch}
         >
           <label className={styles.label} htmlFor="footer-search">Search:</label>
           <input

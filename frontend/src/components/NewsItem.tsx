@@ -5,7 +5,7 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { Triangle } from 'lucide-react';
 import { R2_BUCKET_URL } from '@/config';
-import type { HNItem } from '@/hn-api';
+import { isHnItemUrl, type HNItem } from '@/hn-api';
 import { clarityEvent, clarityTag } from '@/lib/clarity';
 import type { FeedDensity, MobileViewMode } from '@/lib/settings';
 import styles from './NewsItem.module.css';
@@ -52,16 +52,17 @@ function NewsItemComponent({
   const thumbLoaded = shotUrl !== null && loadedShotUrl === shotUrl;
   const isAboveFold = rank <= 3;
 
-  const url = item.url || `https://news.ycombinator.com/item?id=${item.id}`;
+  const isSelfPost = isHnItemUrl(item.url);
+  const url = isSelfPost ? `/item?id=${item.id}` : item.url!;
   const domain = item.domain || 'news.ycombinator.com';
   const points = item.points || 0;
   const user = item.user || 'unknown';
   const comments = item.comments_count;
 
-  const commentsUrl = `https://news.ycombinator.com/item?id=${item.id}`;
-  const userUrl = `https://news.ycombinator.com/user?id=${encodeURIComponent(user)}`;
-  const linkTarget = openInNewTab ? '_blank' : undefined;
-  const linkRel = openInNewTab ? 'noopener noreferrer' : undefined;
+  const commentsUrl = `/item?id=${item.id}`;
+  const userUrl = `/user?id=${encodeURIComponent(user)}`;
+  const linkTarget = !isSelfPost && openInNewTab ? '_blank' : undefined;
+  const linkRel = !isSelfPost && openInNewTab ? 'noopener noreferrer' : undefined;
 
   const handlePointerEnter = (e: React.PointerEvent<HTMLLIElement>) => {
     if (e.pointerType !== 'mouse') return;
@@ -112,7 +113,17 @@ function NewsItemComponent({
               {item.title}
             </Link>
           </h2>
-          <span className={styles.domain}>({domain})</span>
+          {domain !== 'news.ycombinator.com' ? (
+            <Link
+              href={`/from?site=${encodeURIComponent(domain)}`}
+              className={styles.domainLink}
+              onClick={() => clarityEvent('domain_filter_open')}
+            >
+              ({domain})
+            </Link>
+          ) : (
+            <span className={styles.domain}>({domain})</span>
+          )}
         </div>
 
         <div className={styles.meta}>
@@ -126,8 +137,6 @@ function NewsItemComponent({
             <Link
               href={userUrl}
               className={styles.metaLink}
-              target={linkTarget}
-              rel={linkRel}
               onClick={() => clarityEvent('user_profile_open')}
             >
               {user}
@@ -139,8 +148,6 @@ function NewsItemComponent({
           <Link
             href={commentsUrl}
             className={styles.metaLink}
-            target={linkTarget}
-            rel={linkRel}
             onClick={() => clarityEvent('comments_open')}
           >
             {comments} {comments === 1 ? 'comment' : 'comments'}

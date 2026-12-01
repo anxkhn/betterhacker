@@ -93,8 +93,8 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: https://*.clarity.ms https://www.clarity.ms https://c.bing.com https://*.bing.com",
   "font-src 'self'",
-  "connect-src 'self' https://hacker-news.firebaseio.com https://*.clarity.ms https://www.clarity.ms https://c.bing.com https://*.bing.com",
-  "manifest-src 'self'", "base-uri 'none'", "form-action https://hn.algolia.com", "frame-ancestors 'none'",
+  "connect-src 'self' https://hacker-news.firebaseio.com https://hn.algolia.com https://*.clarity.ms https://www.clarity.ms https://c.bing.com https://*.bing.com",
+  "manifest-src 'self'", "base-uri 'none'", "form-action 'self' https://hn.algolia.com", "frame-ancestors 'none'",
 ].join('; ');
 
 function send(req, res, status, body, type = 'text/plain; charset=utf-8') {
