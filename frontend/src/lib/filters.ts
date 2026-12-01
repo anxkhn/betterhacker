@@ -34,24 +34,46 @@ const EMPTY_SNAPSHOT: FeedFiltersSnapshot = {
 };
 
 let cachedPersistedRaw: string | null | undefined = undefined;
-let hasMemoryOverride = false;
 let cachedStored: StoredFilters = EMPTY_STORED;
 let cachedSnapshot: FeedFiltersSnapshot = EMPTY_SNAPSHOT;
 
 export function normalizeDomain(raw: string): string {
-  const cleaned = raw
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/^www\./, '')
-    .split('/')[0]
-    .split(':')[0]
-    .trim();
-  return cleaned;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
+    const parsed = new URL(candidate);
+    const host = parsed.hostname
+      .toLowerCase()
+      .replace(/^www\./, '')
+      .replace(/^\.+|\.+$/g, '');
+    return host;
+  } catch {
+    return trimmed
+      .toLowerCase()
+      .replace(/^www\./, '')
+      .split(/[/?#:]/)[0]
+      .replace(/^\.+|\.+$/g, '');
+  }
 }
 
 export function normalizeKeyword(raw: string): string {
   return raw.trim().toLowerCase();
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesKeyword(titleLower: string, kw: string): boolean {
+  // Use word boundaries for alphanumeric keywords so short terms like "ai"
+  // do not match inside "email", "rails", or "main".
+  if (/^[a-z0-9][a-z0-9\s-]*[a-z0-9]$/.test(kw) || /^[a-z0-9]$/.test(kw)) {
+    return new RegExp(`\\b${escapeRegExp(kw)}\\b`, 'i').test(titleLower);
+  }
+  return titleLower.includes(kw);
 }
 
 function toSnapshot(stored: StoredFilters): FeedFiltersSnapshot {
@@ -120,12 +142,8 @@ export function getFilters(): FeedFiltersSnapshot {
   if (typeof window === 'undefined') return EMPTY_SNAPSHOT;
   try {
     const raw = window.localStorage.getItem(FILTERS_STORAGE_KEY);
-    if (hasMemoryOverride && raw === cachedPersistedRaw) {
-      return cachedSnapshot;
-    }
     if (raw === cachedPersistedRaw) return cachedSnapshot;
     cachedPersistedRaw = raw;
-    hasMemoryOverride = false;
     cachedStored = parseFilters(raw);
     cachedSnapshot = toSnapshot(cachedStored);
     return cachedSnapshot;
@@ -141,7 +159,7 @@ function getServerSnapshot(): FeedFiltersSnapshot {
 function subscribe(callback: () => void): () => void {
   const onStorage = (e: StorageEvent) => {
     if (e.key === null || e.key === FILTERS_STORAGE_KEY) {
-      hasMemoryOverride = false;
+      cachedPersistedRaw = undefined;
       callback();
     }
   };
@@ -166,9 +184,8 @@ function commitFilters(next: StoredFilters): void {
   try {
     window.localStorage.setItem(FILTERS_STORAGE_KEY, serialized);
     cachedPersistedRaw = serialized;
-    hasMemoryOverride = false;
   } catch {
-    hasMemoryOverride = true;
+    // Keep in-memory state intact; cachedPersistedRaw remains the last persisted value.
   }
   window.dispatchEvent(new CustomEvent(FILTERS_CHANGE_EVENT));
 }
@@ -177,24 +194,26 @@ export function useFilters(): FeedFiltersSnapshot {
   return useSyncExternalStore(subscribe, getFilters, getServerSnapshot);
 }
 
-export function hideStory(id: number): void {
+export function hideStory(id: number): boolean {
   getFilters();
-  if (cachedSnapshot.hiddenIds.has(id)) return;
+  if (cachedSnapshot.hiddenIds.has(id)) return false;
   commitFilters({
     ...cachedStored,
     hiddenIds: [...cachedStored.hiddenIds, id],
   });
   clarityEvent('story_hide');
+  return true;
 }
 
-export function unhideStory(id: number): void {
+export function unhideStory(id: number): boolean {
   getFilters();
-  if (!cachedSnapshot.hiddenIds.has(id)) return;
+  if (!cachedSnapshot.hiddenIds.has(id)) return false;
   commitFilters({
     ...cachedStored,
     hiddenIds: cachedStored.hiddenIds.filter((existing) => existing !== id),
   });
   clarityEvent('story_unhide');
+  return true;
 }
 
 export function clearHiddenStories(): void {
@@ -212,6 +231,7 @@ export function muteDomain(rawDomain: string): boolean {
   if (!norm) return false;
   getFilters();
   if (cachedStored.mutedDomains.includes(norm)) return false;
+  if (cachedStored.mutedDomains.length >= MAX_MUTED_ITEMS) return false;
   commitFilters({
     ...cachedStored,
     mutedDomains: [...cachedStored.mutedDomains, norm],
@@ -236,6 +256,7 @@ export function addMutedKeyword(rawKeyword: string): boolean {
   if (!norm) return false;
   getFilters();
   if (cachedStored.mutedKeywords.includes(norm)) return false;
+  if (cachedStored.mutedKeywords.length >= MAX_MUTED_ITEMS) return false;
   commitFilters({
     ...cachedStored,
     mutedKeywords: [...cachedStored.mutedKeywords, norm],
@@ -273,7 +294,7 @@ export function isStoryFilteredOut(
   if (filters.mutedKeywords.length > 0) {
     const titleLower = item.title.toLowerCase();
     for (const kw of filters.mutedKeywords) {
-      if (titleLower.includes(kw)) {
+      if (matchesKeyword(titleLower, kw)) {
         return true;
       }
     }

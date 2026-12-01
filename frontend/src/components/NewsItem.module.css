@@ -22,6 +22,10 @@
   color: var(--text-muted);
 }
 
+.item[data-filtered='true'] {
+  opacity: 0.55;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .item:hover {
     background: var(--bg-secondary);
@@ -210,9 +214,21 @@
     display: inline-flex;
     align-items: center;
     min-height: 44px;
-    padding: 0 0.125rem;
+    padding: 0 0.25rem;
     margin: -0.625rem 0;
   }
+}
+
+@media (pointer: coarse) {
+  .metaAction {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 0.5rem;
+  }
+}
+
+@media (max-width: 768px) {
 
   .desktopPreviewBtn {
     display: none;

@@ -63,7 +63,6 @@
   color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: 0.75rem;
-  outline: none;
 }
 
 .filterInput:focus {
@@ -106,6 +105,16 @@
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.resetFilterBtn {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  padding: 0.375rem 0.75rem;
+  transition: border-color 150ms ease, color 150ms ease;
+}
+
 .undoToast {
   position: fixed;
   bottom: max(1rem, env(safe-area-inset-bottom, 0px));
@@ -133,6 +142,7 @@
 
 .undoBtn {
   flex-shrink: 0;
+  padding: 0.25rem 0.625rem;
   font-family: var(--font-mono);
   font-size: 0.75rem;
   font-weight: 700;
@@ -143,8 +153,10 @@
 @media (hover: hover) and (pointer: fine) {
   .sortBtn:not([data-active='true']):hover,
   .filteredPill:hover,
-  .clearHiddenBtn:hover {
+  .clearHiddenBtn:hover,
+  .resetFilterBtn:hover {
     color: var(--text-primary);
+    border-color: var(--accent);
   }
 }
 

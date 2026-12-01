@@ -22,7 +22,11 @@ export interface NewsItemProps {
   density: FeedDensity;
   dimVisited: boolean;
   openInNewTab: boolean;
+  visualIndex?: number;
+  isHidden?: boolean;
+  isFiltered?: boolean;
   onHide?: (item: HNItem) => void;
+  onUnhide?: (item: HNItem) => void;
   onHoverEnter: (item: HNItem, e: React.PointerEvent<HTMLLIElement>) => void;
   onHoverMove: (id: number, e: React.PointerEvent<HTMLLIElement>) => void;
   onHoverLeave: (id: number) => void;
@@ -41,7 +45,11 @@ function NewsItemComponent({
   density,
   dimVisited,
   openInNewTab,
+  visualIndex,
+  isHidden = false,
+  isFiltered = false,
   onHide,
+  onUnhide,
   onHoverEnter,
   onHoverMove,
   onHoverLeave,
@@ -52,7 +60,7 @@ function NewsItemComponent({
   const [loadedShotUrl, setLoadedShotUrl] = useState<string | null>(null);
   const thumbFailed = shotUrl !== null && failedShotUrl === shotUrl;
   const thumbLoaded = shotUrl !== null && loadedShotUrl === shotUrl;
-  const isAboveFold = rank <= 3;
+  const isAboveFold = (visualIndex !== undefined ? visualIndex + 1 : rank) <= 3;
 
   const isSelfPost = isHnItemUrl(item.url);
   const url = isSelfPost ? `/item?id=${item.id}` : item.url!;
@@ -93,6 +101,7 @@ function NewsItemComponent({
       className={styles.item}
       data-density={density}
       data-dim-visited={String(dimVisited)}
+      data-filtered={isFiltered ? 'true' : undefined}
       onPointerEnter={handlePointerEnter}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
@@ -154,16 +163,16 @@ function NewsItemComponent({
           >
             {comments} {comments === 1 ? 'comment' : 'comments'}
           </Link>
-          {onHide && (
+          {(isHidden ? onUnhide : onHide) && (
             <>
               <span className={styles.metaSep} aria-hidden="true">·</span>
               <button
                 type="button"
                 className={styles.metaAction}
-                aria-label={`Hide ${item.title}`}
-                onClick={() => onHide(item)}
+                aria-label={isHidden ? `Unhide ${item.title}` : `Hide ${item.title}`}
+                onClick={() => (isHidden ? onUnhide?.(item) : onHide?.(item))}
               >
-                hide
+                {isHidden ? 'unhide' : 'hide'}
               </button>
             </>
           )}

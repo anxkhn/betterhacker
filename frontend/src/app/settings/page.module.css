@@ -638,7 +638,6 @@
   color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: 0.8125rem;
-  outline: none;
 }
 
 .filterField:focus {
