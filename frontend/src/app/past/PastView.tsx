@@ -29,12 +29,20 @@ function shiftUtcYears(day: string, deltaYears: number): string {
   const ms = Date.parse(`${day}T00:00:00Z`);
   if (!Number.isFinite(ms)) return day;
   const d = new Date(ms);
+  const origMonth = d.getUTCMonth();
   d.setUTCFullYear(d.getUTCFullYear() + deltaYears);
+  if (d.getUTCMonth() !== origMonth) {
+    d.setUTCDate(0);
+  }
   return formatUtcDay(d);
 }
 
 function clampDay(day: string, today: string): string {
-  if (!ISO_DAY_RE.test(day) || !Number.isFinite(Date.parse(`${day}T00:00:00Z`))) {
+  if (!ISO_DAY_RE.test(day)) {
+    return shiftUtcDay(today, -1);
+  }
+  const ms = Date.parse(`${day}T00:00:00Z`);
+  if (!Number.isFinite(ms) || formatUtcDay(new Date(ms)) !== day) {
     return shiftUtcDay(today, -1);
   }
   if (day < HN_LAUNCH_DAY) return HN_LAUNCH_DAY;
@@ -57,6 +65,7 @@ export default function PastView() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const loadingMoreRef = useRef(false);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
   const activeDayRef = useRef(day);
 
   useEffect(() => {
@@ -66,11 +75,14 @@ export default function PastView() {
 
   useEffect(() => {
     activeDayRef.current = day;
+    loadMoreAbortRef.current?.abort();
+    loadMoreAbortRef.current = null;
     loadingMoreRef.current = false;
     let cancelled = false;
     const controller = new AbortController();
 
     async function loadInitial() {
+      setLoadingMore(false);
       setLoading(true);
       setError(null);
       setStories([]);
@@ -112,11 +124,13 @@ export default function PastView() {
     if (loadingMoreRef.current || !hasMore) return;
     loadingMoreRef.current = true;
     setLoadingMore(true);
+    const controller = new AbortController();
+    loadMoreAbortRef.current = controller;
     const targetDay = activeDayRef.current;
     const nextPage = page + 1;
     try {
-      const res = await getPastStories(targetDay, nextPage);
-      if (activeDayRef.current !== targetDay) return;
+      const res = await getPastStories(targetDay, nextPage, controller.signal);
+      if (activeDayRef.current !== targetDay || controller.signal.aborted) return;
       setStories((prev) => {
         const seen = new Set(prev.map((s) => s.id));
         const additions = res.items.filter((s) => !seen.has(s.id));
@@ -125,7 +139,10 @@ export default function PastView() {
       setPage(nextPage);
       setHasMore(res.hasMore);
     } catch (err) {
-      console.error('Failed to load more past stories:', err);
+      if (!controller.signal.aborted) {
+        console.error('Failed to load more past stories:', err);
+        setHasMore(false);
+      }
     } finally {
       if (activeDayRef.current === targetDay) {
         loadingMoreRef.current = false;
@@ -184,35 +201,28 @@ export default function PastView() {
         </div>
 
         <div className={styles.presets}>
-          <button
-            type="button"
-            className={styles.presetBtn}
-            data-active={day === yesterday ? 'true' : undefined}
-            onClick={() => navigateDay(yesterday)}
-          >
-            Yesterday
-          </button>
-          <button
-            type="button"
-            className={styles.presetBtn}
-            onClick={() => navigateDay(shiftUtcDay(today, -7))}
-          >
-            7d ago
-          </button>
-          <button
-            type="button"
-            className={styles.presetBtn}
-            onClick={() => navigateDay(shiftUtcYears(today, -1))}
-          >
-            1y ago
-          </button>
-          <button
-            type="button"
-            className={styles.presetBtn}
-            onClick={() => navigateDay(shiftUtcYears(today, -5))}
-          >
-            5y ago
-          </button>
+          {(
+            [
+              { label: 'Yesterday', target: yesterday },
+              { label: '7d ago', target: shiftUtcDay(today, -7) },
+              { label: '1y ago', target: shiftUtcYears(today, -1) },
+              { label: '5y ago', target: shiftUtcYears(today, -5) },
+            ] as const
+          ).map(({ label, target }) => {
+            const active = day === target;
+            return (
+              <button
+                key={label}
+                type="button"
+                className={styles.presetBtn}
+                data-active={active ? 'true' : undefined}
+                aria-pressed={active}
+                onClick={() => navigateDay(target)}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
       </div>
 

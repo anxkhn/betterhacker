@@ -10,7 +10,13 @@ export const metadata: Metadata = {
 
 export default function PastPage() {
   return (
-    <Suspense fallback={null}>
+    <Suspense
+      fallback={
+        <div style={{ padding: '3rem 1rem', textAlign: 'center', fontFamily: 'var(--font-mono)', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
+          Loading archive...
+        </div>
+      }
+    >
       <PastView />
     </Suspense>
   );

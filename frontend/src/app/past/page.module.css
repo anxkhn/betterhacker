@@ -39,6 +39,7 @@
   display: flex;
   align-items: center;
   gap: 0.375rem;
+  flex-wrap: wrap;
 }
 
 .navBtn {
@@ -70,7 +71,6 @@
   color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: 0.8125rem;
-  outline: none;
 }
 
 .dateInput:focus {

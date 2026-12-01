@@ -99,7 +99,7 @@ const jsonLd = {
   publisher: { "@type": "Person", name: "anxkhn", url: "https://github.com/anxkhn" },
 };
 
-const THEME_INIT_SCRIPT = `(function(){try{var raw=localStorage.getItem('betterhacker:settings');if(!raw)return;var s=JSON.parse(raw);var t=s.theme==='light'?'light':s.theme==='system'?(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):'dark';var f=s.fontSize==='sm'||s.fontSize==='lg'?s.fontSize:'md';var r=document.documentElement;r.dataset.theme=t;r.dataset.fontSize=f;r.style.colorScheme=t;}catch(e){}})();`;
+const THEME_INIT_SCRIPT = `(function(){try{var raw=localStorage.getItem('betterhacker:settings');var s=raw?JSON.parse(raw):{};var t=s&&s.theme==='light'?'light':s&&s.theme==='system'?(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):'dark';var f=s&&(s.fontSize==='sm'||s.fontSize==='lg')?s.fontSize:'md';var r=document.documentElement;r.dataset.theme=t;r.dataset.fontSize=f;r.style.colorScheme=t;}catch(e){}})();`;
 
 export default function RootLayout({
   children,

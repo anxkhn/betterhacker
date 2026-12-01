@@ -611,18 +611,22 @@ export async function searchHN(options: {
 
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+function isValidCalendarDay(day: string): boolean {
+  if (!ISO_DAY_RE.test(day)) return false;
+  const ms = Date.parse(`${day}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return false;
+  return new Date(ms).toISOString().slice(0, 10) === day;
+}
+
 export async function getPastStories(
   day: string,
   page = 0,
   signal?: AbortSignal
 ): Promise<{ items: HNItem[]; hasMore: boolean; totalHits: number }> {
-  if (!ISO_DAY_RE.test(day)) {
-    throw new Error('Invalid date format; expected YYYY-MM-DD');
+  if (!isValidCalendarDay(day)) {
+    throw new Error('Invalid calendar date; expected YYYY-MM-DD');
   }
   const startMs = Date.parse(`${day}T00:00:00Z`);
-  if (!Number.isFinite(startMs)) {
-    throw new Error('Invalid calendar date');
-  }
   const startSec = Math.floor(startMs / 1000);
   const endSec = startSec + 86400;
 

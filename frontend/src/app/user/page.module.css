@@ -241,7 +241,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .tabBtn:not([data-active='true']):hover {
-    background: #181818;
+    background: var(--surface-hover);
     color: var(--text-primary);
   }
 }
