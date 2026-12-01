@@ -10,11 +10,13 @@ import {
   List,
   Settings,
   ArrowLeft,
+  Bookmark,
 } from 'lucide-react';
 import styles from './Header.module.css';
 import { SITE_NAME } from '@/config';
 import { clarityEvent, clarityTag } from '@/lib/clarity';
 import { useSettings, updateSetting, type MobileViewMode } from '@/lib/settings';
+import { useBookmarks } from '@/lib/bookmarks';
 
 export type { MobileViewMode } from '@/lib/settings';
 
@@ -33,6 +35,7 @@ export default function Header() {
   const router = useRouter();
   const normalizedPath = (pathname ?? '').replace(/\/$/, '') || '/';
   const isSettingsPage = normalizedPath === '/settings';
+  const isSavedPage = normalizedPath === '/saved';
   const isFeedPage =
     normalizedPath === '/' ||
     NAV.some((item) => item.href === normalizedPath);
@@ -41,6 +44,7 @@ export default function Header() {
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
 
   const { mobileView } = useSettings();
+  const bookmarks = useBookmarks();
 
   const handleSearchSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -164,6 +168,31 @@ export default function Header() {
               className={styles.searchInput}
             />
           </form>
+
+          <Link
+            href="/saved"
+            className={styles.savedBtn}
+            data-active={isSavedPage ? 'true' : undefined}
+            aria-label={
+              bookmarks.length > 0
+                ? `Saved stories (${bookmarks.length})`
+                : 'Saved stories'
+            }
+            title="Saved stories"
+            onClick={() => {
+              setSearchOpen(false);
+              clarityEvent('saved_open');
+            }}
+          >
+            <Bookmark
+              size={16}
+              fill={isSavedPage ? 'currentColor' : 'none'}
+              aria-hidden="true"
+            />
+            {bookmarks.length > 0 && (
+              <span className={styles.savedBadge}>{bookmarks.length}</span>
+            )}
+          </Link>
 
           {isSettingsPage ? (
             <Link
