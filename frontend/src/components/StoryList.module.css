@@ -6,6 +6,76 @@
   flex-direction: column;
 }
 
+.readBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+}
+
+.readBarBtn {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  padding: 0.25rem 0.625rem;
+  transition:
+    color 150ms ease,
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+
+.readBarBtn[data-active='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.readBarLink {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  transition: color 150ms ease;
+}
+
+.allReadNotice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 2.5rem 1rem;
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .readBarBtn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .readBarLink:hover {
+    color: var(--text-primary);
+    text-decoration: underline;
+  }
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+  .readBarBtn,
+  .readBarLink {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    padding: 0 0.625rem;
+  }
+}
+
 /* Single shared desktop hover preview */
 .previewAnchor {
   position: fixed;

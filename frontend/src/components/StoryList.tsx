@@ -17,6 +17,14 @@ import { useIntersectionObserver } from "../hooks/useIntersectionObserver";
 import { usePrefetchImages } from "../hooks/usePrefetchImages";
 import NewsItem, { type LightboxTrigger } from "./NewsItem";
 import { PREVIEW_DIMENSIONS, useSettings } from "@/lib/settings";
+import { toggleBookmark, useBookmarks } from "@/lib/bookmarks";
+import {
+  clearReadHistory,
+  markAsRead,
+  setHideRead,
+  toggleRead,
+  useReadState,
+} from "@/lib/read-state";
 import { isHnItemUrl, HNItem } from "../hn-api";
 import { R2_BUCKET_URL } from "@/config";
 import { shotKeyForUrl } from "@/shot-key";
@@ -32,6 +40,7 @@ interface StoryListProps {
   hasMore: boolean;
   totalAvailable?: number;
   preloading?: boolean;
+  disableReadFilter?: boolean;
 }
 
 const BATCH_SIZE = 30;
@@ -138,7 +147,26 @@ export default function StoryList({
   hasMore,
   totalAvailable,
   preloading = false,
+  disableReadFilter = false,
 }: StoryListProps) {
+  const bookmarks = useBookmarks();
+  const bookmarkedIds = useMemo(
+    () => new Set(bookmarks.map((b) => b.id)),
+    [bookmarks]
+  );
+  const { readIds, hideRead } = useReadState();
+
+  const handleToggleBookmark = useCallback((item: HNItem) => {
+    toggleBookmark(item);
+  }, []);
+
+  const handleMarkRead = useCallback((id: number) => {
+    markAsRead(id);
+  }, []);
+
+  const handleToggleRead = useCallback((id: number) => {
+    toggleRead(id);
+  }, []);
   // stories.json is a snapshot and the live ranking shifts under it, so the two
   // sources can describe the same story. Merge on id.
   const allItems = useMemo(() => {
@@ -151,7 +179,21 @@ export default function StoryList({
     }
     return merged;
   }, [r2Stories, apiStories]);
-  const itemCount = allItems.length;
+  const readInFeedCount = useMemo(() => {
+    let count = 0;
+    for (const item of allItems) {
+      if (readIds.has(item.id)) count += 1;
+    }
+    return count;
+  }, [allItems, readIds]);
+
+  const displayedItems = useMemo(() => {
+    const entries = allItems.map((item, idx) => ({ item, rank: idx + 1 }));
+    if (disableReadFilter || !hideRead) return entries;
+    return entries.filter((entry) => !readIds.has(entry.item.id));
+  }, [allItems, disableReadFilter, hideRead, readIds]);
+
+  const itemCount = displayedItems.length;
 
   const [visibleCount, setVisibleCount] = useState(BATCH_SIZE);
 
@@ -187,9 +229,13 @@ export default function StoryList({
     onLoadMore();
   }, [inView, visibleCount, itemCount, hasMore, loadingMore, onLoadMore]);
 
+  const visibleEntries = useMemo(
+    () => displayedItems.slice(0, visibleCount),
+    [displayedItems, visibleCount]
+  );
   const visibleItems = useMemo(
-    () => allItems.slice(0, visibleCount),
-    [allItems, visibleCount]
+    () => visibleEntries.map((entry) => entry.item),
+    [visibleEntries]
   );
 
   const firedMilestonesRef = useRef<Set<number>>(new Set());
@@ -226,7 +272,11 @@ export default function StoryList({
     ? "Loading more stories..."
     : !moreToCome
       ? itemCount > 0
-        ? `End of top ${itemCount} stories`
+        ? disableReadFilter
+          ? `${itemCount} saved ${itemCount === 1 ? "story" : "stories"}`
+          : hideRead
+            ? `${itemCount} unread ${itemCount === 1 ? "story" : "stories"}`
+            : `End of top ${itemCount} stories`
         : "You've reached the end."
       : "";
   void totalAvailable;
@@ -401,20 +451,38 @@ export default function StoryList({
     [clearPreviewTimers]
   );
 
+  // If the hovered row unmounts (e.g. hideRead or unbookmarking on /saved),
+  // dismiss the floating hover preview immediately so it cannot stay stuck.
+  const hoveredRowStillVisible =
+    displayItem !== null &&
+    visibleItems.some((item) => item.id === displayItem.id);
+
+  useEffect(() => {
+    if (displayItem && !hoveredRowStillVisible) {
+      clearPreviewTimers();
+      hoveredIdRef.current = null;
+      activeRowRef.current = null;
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- sync floating portal with unmounted row
+      setPreviewOpen(false);
+      setDisplayItem(null);
+      setLastReadyPath(null);
+      setBackdropPath(null);
+    }
+  }, [displayItem, hoveredRowStillVisible, clearPreviewTimers]);
+
   // --- Shared swipeable lightbox dialog ---
   const shotStories = useMemo(() => {
     const result: Array<{ item: HNItem; rank: number; shotUrl: string }> = [];
-    for (let i = 0; i < visibleItems.length; i += 1) {
-      const item = visibleItems[i];
+    for (const { item, rank } of visibleEntries) {
       if (!item.shot) continue;
       result.push({
         item,
-        rank: i + 1,
+        rank,
         shotUrl: `${R2_BUCKET_URL}/${item.shot}`,
       });
     }
     return result;
-  }, [visibleItems]);
+  }, [visibleEntries]);
 
   const [lightboxId, setLightboxId] = useState<number | null>(null);
   const [zoomed, setZoomed] = useState(false);
@@ -529,28 +597,71 @@ export default function StoryList({
 
   return (
     <>
-      <ol
-        className={styles.list}
-        data-density={settings.density}
-        data-dim-visited={String(settings.dimVisited)}
-        data-clarity-unmask="true"
-      >
-        {visibleItems.map((item, index) => (
-          <NewsItem
-            key={item.id}
-            item={item}
-            rank={index + 1}
-            mobileView={settings.mobileView}
-            density={settings.density}
-            dimVisited={settings.dimVisited}
-            openInNewTab={settings.openInNewTab}
-            onHoverEnter={handleHoverEnter}
-            onHoverMove={handleHoverMove}
-            onHoverLeave={handleHoverLeave}
-            onOpenLightbox={handleOpenLightbox}
-          />
-        ))}
-      </ol>
+      {!disableReadFilter && (readInFeedCount > 0 || hideRead) && (
+        <div className={styles.readBar} data-clarity-unmask="true">
+          <button
+            type="button"
+            className={styles.readBarBtn}
+            data-active={hideRead ? "true" : undefined}
+            aria-pressed={hideRead}
+            onClick={() => setHideRead(!hideRead)}
+          >
+            {hideRead
+              ? `Showing unread (${readInFeedCount} read hidden)`
+              : `Hide read (${readInFeedCount})`}
+          </button>
+          {readInFeedCount > 0 && (
+            <button
+              type="button"
+              className={styles.readBarLink}
+              onClick={() => clearReadHistory()}
+            >
+              Clear read history
+            </button>
+          )}
+        </div>
+      )}
+
+      {!disableReadFilter && hideRead && displayedItems.length === 0 && allItems.length > 0 ? (
+        <div className={styles.allReadNotice}>
+          <p>You have read all {allItems.length} loaded stories in this feed.</p>
+          <button
+            type="button"
+            className={styles.readBarBtn}
+            onClick={() => setHideRead(false)}
+          >
+            Show read stories
+          </button>
+        </div>
+      ) : (
+        <ol
+          className={styles.list}
+          data-density={settings.density}
+          data-dim-visited={String(settings.dimVisited)}
+          data-clarity-unmask="true"
+        >
+          {visibleEntries.map(({ item, rank }) => (
+            <NewsItem
+              key={item.id}
+              item={item}
+              rank={rank}
+              mobileView={settings.mobileView}
+              density={settings.density}
+              dimVisited={settings.dimVisited}
+              openInNewTab={settings.openInNewTab}
+              bookmarked={bookmarkedIds.has(item.id)}
+              isRead={readIds.has(item.id)}
+              onToggleBookmark={handleToggleBookmark}
+              onMarkRead={handleMarkRead}
+              onToggleRead={handleToggleRead}
+              onHoverEnter={handleHoverEnter}
+              onHoverMove={handleHoverMove}
+              onHoverLeave={handleHoverLeave}
+              onOpenLightbox={handleOpenLightbox}
+            />
+          ))}
+        </ol>
+      )}
 
       <div ref={loadTriggerRef} className={pageStyles.loadMore}>
         <div
@@ -787,6 +898,7 @@ export default function StoryList({
                   href={activeArticleUrl}
                   className={styles.shotDialogLink}
                   onClick={() => {
+                    markAsRead(activeLightbox.item.id);
                     clarityEvent("lightbox_open_article");
                     dialogRef.current?.close();
                   }}
@@ -799,7 +911,10 @@ export default function StoryList({
                   target={settings.openInNewTab ? "_blank" : undefined}
                   rel={settings.openInNewTab ? "noopener noreferrer" : undefined}
                   className={styles.shotDialogLink}
-                  onClick={() => clarityEvent("lightbox_open_article")}
+                  onClick={() => {
+                    markAsRead(activeLightbox.item.id);
+                    clarityEvent("lightbox_open_article");
+                  }}
                 >
                   Article
                 </a>
@@ -808,6 +923,7 @@ export default function StoryList({
                 href={activeCommentsUrl}
                 className={styles.shotDialogLink}
                 onClick={() => {
+                  markAsRead(activeLightbox.item.id);
                   clarityEvent("lightbox_open_comments");
                   dialogRef.current?.close();
                 }}

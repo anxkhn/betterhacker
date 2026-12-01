@@ -10,11 +10,13 @@ import {
   List,
   Settings,
   ArrowLeft,
+  Bookmark,
 } from 'lucide-react';
 import styles from './Header.module.css';
 import { SITE_NAME } from '@/config';
 import { clarityEvent, clarityTag } from '@/lib/clarity';
 import { useSettings, updateSetting, type MobileViewMode } from '@/lib/settings';
+import { useBookmarks } from '@/lib/bookmarks';
 
 export type { MobileViewMode } from '@/lib/settings';
 
@@ -26,13 +28,18 @@ const NAV = [
   { label: 'jobs', href: '/jobs' },
 ] as const;
 
-const MOBILE_NAV = [{ label: 'top', href: '/' }, ...NAV] as const;
+const MOBILE_NAV = [
+  { label: 'top', href: '/' },
+  ...NAV,
+  { label: 'saved', href: '/saved' },
+] as const;
 
 export default function Header() {
   const pathname = usePathname();
   const router = useRouter();
   const normalizedPath = (pathname ?? '').replace(/\/$/, '') || '/';
   const isSettingsPage = normalizedPath === '/settings';
+  const isSavedPage = normalizedPath === '/saved';
   const isFeedPage =
     normalizedPath === '/' ||
     NAV.some((item) => item.href === normalizedPath);
@@ -41,6 +48,7 @@ export default function Header() {
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
 
   const { mobileView } = useSettings();
+  const bookmarks = useBookmarks();
 
   const handleSearchSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -164,6 +172,34 @@ export default function Header() {
               className={styles.searchInput}
             />
           </form>
+
+          <Link
+            href="/saved"
+            className={styles.savedBtn}
+            aria-current={isSavedPage ? 'page' : undefined}
+            data-active={isSavedPage ? 'true' : undefined}
+            aria-label={
+              bookmarks.length > 0
+                ? `Saved stories (${bookmarks.length})`
+                : 'Saved stories'
+            }
+            title="Saved stories"
+            onClick={() => {
+              setSearchOpen(false);
+              clarityEvent('saved_open');
+            }}
+          >
+            <Bookmark
+              size={16}
+              fill={isSavedPage ? 'currentColor' : 'none'}
+              aria-hidden="true"
+            />
+            {bookmarks.length > 0 && (
+              <span className={styles.savedBadge} aria-hidden="true">
+                {bookmarks.length}
+              </span>
+            )}
+          </Link>
 
           {isSettingsPage ? (
             <Link

@@ -3,7 +3,7 @@
 import { memo, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
-import { Triangle } from 'lucide-react';
+import { Bookmark, Check, Triangle } from 'lucide-react';
 import { R2_BUCKET_URL } from '@/config';
 import { isHnItemUrl, type HNItem } from '@/hn-api';
 import { clarityEvent, clarityTag } from '@/lib/clarity';
@@ -22,6 +22,11 @@ export interface NewsItemProps {
   density: FeedDensity;
   dimVisited: boolean;
   openInNewTab: boolean;
+  bookmarked?: boolean;
+  isRead?: boolean;
+  onToggleBookmark?: (item: HNItem) => void;
+  onMarkRead?: (id: number) => void;
+  onToggleRead?: (id: number) => void;
   onHoverEnter: (item: HNItem, e: React.PointerEvent<HTMLLIElement>) => void;
   onHoverMove: (id: number, e: React.PointerEvent<HTMLLIElement>) => void;
   onHoverLeave: (id: number) => void;
@@ -40,6 +45,11 @@ function NewsItemComponent({
   density,
   dimVisited,
   openInNewTab,
+  bookmarked = false,
+  isRead = false,
+  onToggleBookmark,
+  onMarkRead,
+  onToggleRead,
   onHoverEnter,
   onHoverMove,
   onHoverLeave,
@@ -91,6 +101,7 @@ function NewsItemComponent({
       className={styles.item}
       data-density={density}
       data-dim-visited={String(dimVisited)}
+      data-read={isRead ? 'true' : undefined}
       onPointerEnter={handlePointerEnter}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
@@ -106,6 +117,7 @@ function NewsItemComponent({
               target={linkTarget}
               rel={linkRel}
               onClick={() => {
+                onMarkRead?.(item.id);
                 clarityTag('last_opened_domain', domain);
                 clarityEvent('story_open');
               }}
@@ -148,10 +160,49 @@ function NewsItemComponent({
           <Link
             href={commentsUrl}
             className={styles.metaLink}
-            onClick={() => clarityEvent('comments_open')}
+            onClick={() => {
+              onMarkRead?.(item.id);
+              clarityEvent('comments_open');
+            }}
           >
             {comments} {comments === 1 ? 'comment' : 'comments'}
           </Link>
+          {onToggleBookmark && (
+            <>
+              <span className={styles.metaSep} aria-hidden="true">·</span>
+              <button
+                type="button"
+                className={styles.metaAction}
+                data-active={bookmarked ? 'true' : undefined}
+                aria-pressed={bookmarked}
+                aria-label={bookmarked ? `Remove ${item.title} from saved` : `Save ${item.title}`}
+                onClick={() => onToggleBookmark(item)}
+              >
+                <Bookmark
+                  size={11}
+                  fill={bookmarked ? 'currentColor' : 'none'}
+                  aria-hidden="true"
+                />
+                <span>{bookmarked ? 'saved' : 'save'}</span>
+              </button>
+            </>
+          )}
+          {onToggleRead && (
+            <>
+              <span className={styles.metaSep} aria-hidden="true">·</span>
+              <button
+                type="button"
+                className={styles.metaAction}
+                data-active={isRead ? 'true' : undefined}
+                aria-pressed={isRead}
+                aria-label={isRead ? `Mark ${item.title} unread` : `Mark ${item.title} read`}
+                onClick={() => onToggleRead(item.id)}
+              >
+                <Check size={11} aria-hidden="true" />
+                <span>{isRead ? 'read' : 'mark read'}</span>
+              </button>
+            </>
+          )}
           {shotUrl && !thumbFailed && (
             <button
               type="button"
