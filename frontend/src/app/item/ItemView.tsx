@@ -77,6 +77,7 @@ function CommentNode({
   return (
     <article
       id={`comment-${comment.id}`}
+      tabIndex={-1}
       className={styles.comment}
       data-depth={Math.min(depth, 6)}
       data-top-level={depth === 0 ? 'true' : undefined}
@@ -126,6 +127,7 @@ function CommentNode({
             <button
               type="button"
               className={styles.commentNavBtn}
+              aria-label="Jump to root comment"
               onClick={() => onJumpToComment(rootId)}
             >
               root
@@ -139,6 +141,7 @@ function CommentNode({
             <button
               type="button"
               className={styles.commentNavBtn}
+              aria-label="Jump to parent comment"
               onClick={() => onJumpToComment(parentId)}
             >
               parent
@@ -152,6 +155,7 @@ function CommentNode({
             <button
               type="button"
               className={styles.commentNavBtn}
+              aria-label="Jump to previous sibling comment"
               onClick={() => onJumpToComment(prevSiblingId)}
             >
               prev
@@ -165,6 +169,7 @@ function CommentNode({
             <button
               type="button"
               className={styles.commentNavBtn}
+              aria-label="Jump to next sibling comment"
               onClick={() => onJumpToComment(nextSiblingId)}
             >
               next
@@ -356,6 +361,7 @@ export default function ItemView() {
       behavior: prefersReducedMotion ? 'auto' : 'smooth',
       block: 'start',
     });
+    el.focus({ preventScroll: true });
     setHighlightedId(targetId);
     if (highlightTimerRef.current !== null) {
       window.clearTimeout(highlightTimerRef.current);
@@ -372,9 +378,11 @@ export default function ItemView() {
       document.querySelectorAll<HTMLElement>('article[data-top-level="true"]')
     );
     if (topNodes.length === 0) return;
-    const headerOffset = window.innerWidth < 1024 ? 128 : 84;
+    const headerHeight =
+      document.querySelector('header')?.getBoundingClientRect().height ?? 76;
+    const threshold = headerHeight + 16;
     const nextNode = topNodes.find(
-      (node) => node.getBoundingClientRect().top > headerOffset
+      (node) => node.getBoundingClientRect().top > threshold
     );
     const target = nextNode ?? topNodes[0];
     const idStr = target.id.replace(/^comment-/, '');
