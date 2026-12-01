@@ -94,7 +94,7 @@ const csp = [
   "img-src 'self' data: https://*.clarity.ms https://www.clarity.ms https://c.bing.com https://*.bing.com",
   "font-src 'self'",
   "connect-src 'self' https://hacker-news.firebaseio.com https://hn.algolia.com https://*.clarity.ms https://www.clarity.ms https://c.bing.com https://*.bing.com",
-  "manifest-src 'self'", "base-uri 'none'", "form-action 'self' https://hn.algolia.com", "frame-ancestors 'none'",
+  "manifest-src 'self'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
 ].join('; ');
 
 function send(req, res, status, body, type = 'text/plain; charset=utf-8') {

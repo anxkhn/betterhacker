@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { ArrowUpRight, Calendar, FileText, Triangle } from 'lucide-react';
@@ -22,6 +22,21 @@ type ActivityTab = 'all' | 'stories' | 'comments';
 
 const PAGE_SIZE = 20;
 
+function mergeUniqueSubmissions(
+  prev: HNSubmission[],
+  next: HNSubmission[]
+): HNSubmission[] {
+  const seen = new Set(prev.map((entry) => entry.id));
+  const merged = [...prev];
+  for (const entry of next) {
+    if (!seen.has(entry.id)) {
+      seen.add(entry.id);
+      merged.push(entry);
+    }
+  }
+  return merged;
+}
+
 export default function UserView() {
   const searchParams = useSearchParams();
   const userId = (searchParams.get('id') ?? '').trim();
@@ -39,6 +54,7 @@ export default function UserView() {
   const [offset, setOffset] = useState(0);
   const [algoliaPage, setAlgoliaPage] = useState(0);
   const [hasMore, setHasMore] = useState(false);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     initClarity();
@@ -53,12 +69,15 @@ export default function UserView() {
 
     let cancelled = false;
     const controller = new AbortController();
+    loadMoreAbortRef.current?.abort();
 
     async function loadUser() {
+      setUser(null);
       setLoadingUser(true);
       setUserError(null);
       setTab('all');
       setItems([]);
+      setHasMore(false);
       try {
         const profile = await getUser(userId, controller.signal);
         if (cancelled) return;
@@ -91,11 +110,13 @@ export default function UserView() {
     if (!user) return;
     let cancelled = false;
     const controller = new AbortController();
+    loadMoreAbortRef.current?.abort();
 
     async function loadFirstPage() {
       setLoadingItems(true);
       setItemsError(null);
       setItems([]);
+      setHasMore(false);
 
       try {
         if (tab === 'all') {
@@ -136,19 +157,24 @@ export default function UserView() {
     return () => {
       cancelled = true;
       controller.abort();
+      loadMoreAbortRef.current?.abort();
     };
   }, [user, tab]);
 
   const handleLoadMore = useCallback(async () => {
     if (!user || loadingItems || !hasMore) return;
+    loadMoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreAbortRef.current = controller;
     setLoadingItems(true);
     setItemsError(null);
 
     try {
       if (tab === 'all') {
         const slice = user.submitted.slice(offset, offset + PAGE_SIZE);
-        const fetched = await getRawSubmissions(slice);
-        setItems((prev) => [...prev, ...fetched]);
+        const fetched = await getRawSubmissions(slice, controller.signal);
+        if (controller.signal.aborted) return;
+        setItems((prev) => mergeUniqueSubmissions(prev, fetched));
         const nextOffset = offset + slice.length;
         setOffset(nextOffset);
         setHasMore(nextOffset < user.submitted.length);
@@ -162,16 +188,19 @@ export default function UserView() {
           sort: 'date',
           page: algoliaPage,
           hitsPerPage: PAGE_SIZE,
+          signal: controller.signal,
         });
-        setItems((prev) => [...prev, ...res.hits]);
+        if (controller.signal.aborted) return;
+        setItems((prev) => mergeUniqueSubmissions(prev, res.hits));
         setAlgoliaPage((p) => p + 1);
         setHasMore(res.page + 1 < res.nbPages);
       }
     } catch (err) {
+      if (controller.signal.aborted) return;
       console.error('Failed to load more user submissions:', err);
       setItemsError('Could not load more items.');
     } finally {
-      setLoadingItems(false);
+      if (!controller.signal.aborted) setLoadingItems(false);
     }
   }, [algoliaPage, hasMore, loadingItems, offset, tab, user]);
 
@@ -289,7 +318,7 @@ export default function UserView() {
 
       <section className={styles.activitySection} aria-label="User activity">
         <div className={styles.activityHeader}>
-          <div className={styles.tabs} role="tablist" aria-label="Activity filter">
+          <div className={styles.tabs} role="group" aria-label="Activity filter">
             {(
               [
                 ['all', 'All'],
@@ -300,8 +329,7 @@ export default function UserView() {
               <button
                 key={key}
                 type="button"
-                role="tab"
-                aria-selected={tab === key}
+                aria-pressed={tab === key}
                 className={styles.tabBtn}
                 data-active={tab === key ? 'true' : undefined}
                 onClick={() => setTab(key)}

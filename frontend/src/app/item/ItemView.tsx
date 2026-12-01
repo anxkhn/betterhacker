@@ -116,7 +116,7 @@ function CommentNode({
           <button
             type="button"
             className={styles.threadRail}
-            aria-label="Collapse thread"
+            aria-hidden="true"
             tabIndex={-1}
             onClick={() => onToggleCollapse(comment.id)}
           />
@@ -151,7 +151,11 @@ function CommentNode({
 export default function ItemView() {
   const searchParams = useSearchParams();
   const rawId = searchParams.get('id') ?? '';
-  const itemId = /^\d+$/.test(rawId) ? Number(rawId) : null;
+  const parsedId = /^\d+$/.test(rawId) ? Number(rawId) : null;
+  const itemId =
+    parsedId !== null && Number.isSafeInteger(parsedId) && parsedId > 0
+      ? parsedId
+      : null;
 
   const settings = useSettings();
   const [item, setItem] = useState<HNItemDetail | null>(null);
@@ -194,6 +198,10 @@ export default function ItemView() {
           setItem(detail);
           if (detail.title) {
             document.title = `${detail.title} · BetterHacker`;
+          } else if (detail.author) {
+            document.title = `Comment by ${detail.author} · BetterHacker`;
+          } else {
+            document.title = `Item #${detail.id} · BetterHacker`;
           }
         }
       } catch (err) {
@@ -385,99 +393,110 @@ export default function ItemView() {
           </div>
         )}
 
-        {item.title && (
-          <div className={styles.titleBlock}>
-            <h1 className={styles.title}>
-              {item.url ? (
-                <a
-                  href={item.url}
-                  target={extTarget}
-                  rel={extRel}
-                  className={styles.titleLink}
-                  onClick={() => clarityEvent('item_open_article')}
-                >
-                  {item.title}
-                </a>
-              ) : (
-                item.title
-              )}
-            </h1>
-            {item.domain && (
-              <Link
-                href={`/from?site=${encodeURIComponent(item.domain)}`}
-                className={styles.domainLink}
-              >
-                ({item.domain})
-              </Link>
-            )}
+        {(item.deleted || item.dead) && (
+          <div className={styles.deletedBanner}>
+            {item.deleted
+              ? 'This item has been deleted on Hacker News.'
+              : 'This item is flagged as dead on Hacker News.'}
           </div>
         )}
 
-        <div className={styles.meta}>
-          {typeof item.points === 'number' && (
-            <>
-              <span className={styles.metaPoints}>
-                <Triangle size={10} fill="currentColor" aria-hidden="true" />
-                {item.points} {item.points === 1 ? 'point' : 'points'}
+        <div
+          className={
+            item.url && previewSrc && !previewFailed
+              ? styles.heroTopWithPreview
+              : styles.heroTop
+          }
+        >
+          <div className={styles.heroMain}>
+            {item.title && (
+              <div className={styles.titleBlock}>
+                <h1 className={styles.title}>
+                  {item.url ? (
+                    <a
+                      href={item.url}
+                      target={extTarget}
+                      rel={extRel}
+                      className={styles.titleLink}
+                      onClick={() => clarityEvent('item_open_article')}
+                    >
+                      {item.title}
+                    </a>
+                  ) : (
+                    item.title
+                  )}
+                </h1>
+                {item.domain && (
+                  <Link
+                    href={`/from?site=${encodeURIComponent(item.domain)}`}
+                    className={styles.domainLink}
+                  >
+                    ({item.domain})
+                  </Link>
+                )}
+              </div>
+            )}
+
+            <div className={styles.meta}>
+              {typeof item.points === 'number' && (
+                <span className={styles.metaPoints}>
+                  <Triangle size={10} fill="currentColor" aria-hidden="true" />
+                  {item.points} {item.points === 1 ? 'point' : 'points'}
+                </span>
+              )}
+              {item.author && (
+                <span className={styles.metaItem}>
+                  by{' '}
+                  <Link
+                    href={`/user?id=${encodeURIComponent(item.author)}`}
+                    className={styles.metaLink}
+                  >
+                    {item.author}
+                  </Link>
+                </span>
+              )}
+              {item.time > 0 && (
+                <span className={styles.metaItem} title={formatDate(item.time)}>
+                  {timeAgo(item.time)}
+                </span>
+              )}
+              {item.type !== 'comment' && (
+                <span className={styles.metaCount}>
+                  <MessageSquare size={12} aria-hidden="true" />
+                  {item.commentsCount}{' '}
+                  {item.commentsCount === 1 ? 'comment' : 'comments'}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {item.url && previewSrc && !previewFailed && (
+            <a
+              href={item.url}
+              target={extTarget}
+              rel={extRel}
+              className={styles.previewCard}
+              aria-label={`Open ${item.domain ?? 'article'}`}
+              onClick={() => clarityEvent('item_preview_click')}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={previewSrc}
+                alt={`Preview of ${item.domain ?? item.title ?? 'linked page'}`}
+                className={styles.previewImg}
+                loading="eager"
+                onError={() =>
+                  setPreviewState((prev) =>
+                    prev ? { ...prev, failed: true } : null
+                  )
+                }
+              />
+              <span className={styles.previewBadge}>
+                {item.domain} <ArrowUpRight size={12} aria-hidden="true" />
               </span>
-              <span className={styles.metaSep} aria-hidden="true">·</span>
-            </>
-          )}
-          {item.author && (
-            <>
-              <span>
-                by{' '}
-                <Link
-                  href={`/user?id=${encodeURIComponent(item.author)}`}
-                  className={styles.metaLink}
-                >
-                  {item.author}
-                </Link>
-              </span>
-              <span className={styles.metaSep} aria-hidden="true">·</span>
-            </>
-          )}
-          {item.time > 0 && (
-            <span title={formatDate(item.time)}>{timeAgo(item.time)}</span>
-          )}
-          {item.type !== 'comment' && (
-            <>
-              <span className={styles.metaSep} aria-hidden="true">·</span>
-              <span className={styles.metaCount}>
-                <MessageSquare size={12} aria-hidden="true" />
-                {item.commentsCount}{' '}
-                {item.commentsCount === 1 ? 'comment' : 'comments'}
-              </span>
-            </>
+            </a>
           )}
         </div>
-
-        {item.url && previewSrc && !previewFailed && (
-          <a
-            href={item.url}
-            target={extTarget}
-            rel={extRel}
-            className={styles.previewCard}
-            aria-label={`Open ${item.domain ?? 'article'}`}
-            onClick={() => clarityEvent('item_preview_click')}
-          >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={previewSrc}
-              alt={`Preview of ${item.domain ?? item.title ?? 'linked page'}`}
-              className={styles.previewImg}
-              loading="eager"
-              onError={() =>
-                setPreviewState((prev) =>
-                  prev ? { ...prev, failed: true } : null
-                )
-              }
-            />
-            <span className={styles.previewBadge}>
-              {item.domain} <ArrowUpRight size={12} aria-hidden="true" />
-            </span>
-          </a>
-        )}
 
         {item.text && (
           <div className={styles.storyBody}>

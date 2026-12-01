@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Search, Triangle } from 'lucide-react';
@@ -18,6 +18,21 @@ import styles from './page.module.css';
 type SearchType = 'story' | 'comment' | 'ask_hn' | 'show_hn' | 'job' | 'all';
 type SearchSort = 'relevance' | 'date';
 type TimeRange = 'all' | '24h' | 'week' | 'month' | 'year';
+
+function mergeUniqueHits(
+  prev: HNSubmission[],
+  next: HNSubmission[]
+): HNSubmission[] {
+  const seen = new Set(prev.map((entry) => entry.id));
+  const merged = [...prev];
+  for (const entry of next) {
+    if (!seen.has(entry.id)) {
+      seen.add(entry.id);
+      merged.push(entry);
+    }
+  }
+  return merged;
+}
 
 const TYPE_OPTIONS: readonly { value: SearchType; label: string; tags?: string }[] = [
   { value: 'story', label: 'Stories', tags: 'story' },
@@ -60,6 +75,7 @@ export default function SearchView() {
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     initClarity();
@@ -111,6 +127,7 @@ export default function SearchView() {
   );
 
   useEffect(() => {
+    loadMoreAbortRef.current?.abort();
     if (!urlQuery) {
       document.title = 'Search · BetterHacker';
       return;
@@ -124,6 +141,8 @@ export default function SearchView() {
     async function runSearch() {
       setLoading(true);
       setError(null);
+      setHits([]);
+      setHasMore(false);
       try {
         const res = await searchHN({
           ...buildQueryOptions(0),
@@ -149,23 +168,32 @@ export default function SearchView() {
     return () => {
       cancelled = true;
       controller.abort();
+      loadMoreAbortRef.current?.abort();
     };
   }, [buildQueryOptions, urlQuery]);
 
   const handleLoadMore = useCallback(async () => {
     if (loading || !hasMore || !urlQuery) return;
+    loadMoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreAbortRef.current = controller;
     setLoading(true);
     setError(null);
     try {
-      const res = await searchHN(buildQueryOptions(page));
-      setHits((prev) => [...prev, ...res.hits]);
+      const res = await searchHN({
+        ...buildQueryOptions(page),
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      setHits((prev) => mergeUniqueHits(prev, res.hits));
       setPage((p) => p + 1);
       setHasMore(res.page + 1 < res.nbPages);
     } catch (err) {
+      if (controller.signal.aborted) return;
       console.error('Failed to load more search results:', err);
       setError('Could not load more results.');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [buildQueryOptions, hasMore, loading, page, urlQuery]);
 
@@ -268,7 +296,7 @@ export default function SearchView() {
         </div>
       )}
 
-      {error && (
+      {urlQuery && error && (
         <div className={styles.inlineError} role="alert">
           {error}
         </div>

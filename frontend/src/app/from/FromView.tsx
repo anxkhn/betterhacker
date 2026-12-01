@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { ArrowUpRight, Globe, Triangle } from 'lucide-react';
@@ -16,6 +16,21 @@ import styles from './page.module.css';
 
 type DomainSort = 'date' | 'relevance';
 const PAGE_SIZE = 25;
+
+function mergeUniqueHits(
+  prev: HNSubmission[],
+  next: HNSubmission[]
+): HNSubmission[] {
+  const seen = new Set(prev.map((entry) => entry.id));
+  const merged = [...prev];
+  for (const entry of next) {
+    if (!seen.has(entry.id)) {
+      seen.add(entry.id);
+      merged.push(entry);
+    }
+  }
+  return merged;
+}
 
 function matchesSite(domain: string | undefined, site: string): boolean {
   if (!domain) return false;
@@ -39,6 +54,7 @@ export default function FromView() {
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     initClarity();
@@ -49,6 +65,7 @@ export default function FromView() {
   }, [site]);
 
   useEffect(() => {
+    loadMoreAbortRef.current?.abort();
     if (!site) return;
 
     document.title = `${site} · BetterHacker`;
@@ -59,6 +76,8 @@ export default function FromView() {
     async function loadDomain() {
       setLoading(true);
       setError(null);
+      setHits([]);
+      setHasMore(false);
       try {
         const res = await searchHN({
           query: site,
@@ -89,11 +108,15 @@ export default function FromView() {
     return () => {
       cancelled = true;
       controller.abort();
+      loadMoreAbortRef.current?.abort();
     };
   }, [site, sort]);
 
   const handleLoadMore = useCallback(async () => {
     if (!site || loading || !hasMore) return;
+    loadMoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreAbortRef.current = controller;
     setLoading(true);
     setError(null);
     try {
@@ -104,16 +127,21 @@ export default function FromView() {
         restrictSearchableAttributes: 'url',
         page,
         hitsPerPage: PAGE_SIZE,
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
       const filtered = res.hits.filter((h) => matchesSite(h.domain, site));
-      setHits((prev) => [...prev, ...(filtered.length > 0 ? filtered : res.hits)]);
+      setHits((prev) =>
+        mergeUniqueHits(prev, filtered.length > 0 ? filtered : res.hits)
+      );
       setPage((p) => p + 1);
       setHasMore(res.page + 1 < res.nbPages);
     } catch (err) {
+      if (controller.signal.aborted) return;
       console.error('Failed to load more domain stories:', err);
       setError('Could not load more stories.');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [hasMore, loading, page, site, sort]);
 

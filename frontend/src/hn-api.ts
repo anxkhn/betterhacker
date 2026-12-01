@@ -50,6 +50,8 @@ export interface HNItemDetail {
   commentsCount: number;
   children: HNComment[];
   options: HNPollOption[];
+  deleted?: boolean;
+  dead?: boolean;
 }
 
 export interface HNUser {
@@ -109,6 +111,20 @@ export function isHnItemUrl(url?: string | null): boolean {
     );
   } catch {
     return true;
+  }
+}
+
+export function sanitizeExternalUrl(rawUrl?: string | null): string | null {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (isHnItemUrl(parsed.href)) return null;
+    return parsed.href;
+  } catch {
+    return null;
   }
 }
 
@@ -372,7 +388,15 @@ export async function getItemDetail(
       : null;
   const fb = firebaseResult.status === 'fulfilled' ? firebaseResult.value : null;
 
-  if (!algolia && !fb) return null;
+  if (!algolia && !fb) {
+    if (
+      algoliaResult.status === 'rejected' &&
+      firebaseResult.status === 'rejected'
+    ) {
+      throw firebaseResult.reason ?? algoliaResult.reason;
+    }
+    return null;
+  }
 
   let children: HNComment[] = [];
   if (algolia && Array.isArray(algolia.children)) {
@@ -414,7 +438,7 @@ export async function getItemDetail(
   }
 
   const rawUrl = fb?.url ?? algolia?.url ?? null;
-  const cleanUrl = rawUrl && !isHnItemUrl(rawUrl) ? rawUrl : null;
+  const cleanUrl = sanitizeExternalUrl(rawUrl);
   const domain = extractDomain(cleanUrl);
   const rawType = (fb?.type ?? algolia?.type ?? 'story') as HNItemDetail['type'];
   const treeCount = countComments(children);
@@ -438,6 +462,8 @@ export async function getItemDetail(
     commentsCount,
     children,
     options,
+    deleted: Boolean(fb?.deleted),
+    dead: Boolean(fb?.dead),
   };
 }
 
@@ -478,7 +504,7 @@ export async function getRawSubmissions(
     const raw = result.value;
     if (raw.deleted || raw.dead) continue;
     if (raw.type === 'pollopt') continue;
-    const cleanUrl = raw.url && !isHnItemUrl(raw.url) ? raw.url : undefined;
+    const cleanUrl = sanitizeExternalUrl(raw.url) ?? undefined;
     items.push({
       id: raw.id,
       type: raw.type || 'story',
@@ -551,8 +577,7 @@ export async function searchHN(options: {
       const tags = Array.isArray(hit._tags) ? hit._tags : [];
       const isComment = tags.includes('comment');
       const isJob = tags.includes('job');
-      const rawUrl = hit.url ?? undefined;
-      const cleanUrl = rawUrl && !isHnItemUrl(rawUrl) ? rawUrl : undefined;
+      const cleanUrl = sanitizeExternalUrl(hit.url) ?? undefined;
       return {
         id,
         type: isComment ? 'comment' : isJob ? 'job' : 'story',

@@ -21,7 +21,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 0.875rem;
   border: 1px solid var(--border-color);
   background: var(--bg-secondary);
@@ -31,7 +31,10 @@
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  transition: border-color 150ms, color 150ms;
+  transition:
+    border-color 150ms,
+    color 150ms,
+    transform 120ms var(--ease-out);
 }
 
 .hnLink {
@@ -44,6 +47,11 @@
     border-color: var(--accent);
     color: var(--accent);
   }
+}
+
+.backLink:active,
+.hnLink:active {
+  transform: scale(0.97);
 }
 
 .header {
@@ -84,6 +92,7 @@
 .subtitle {
   font-family: var(--font-mono);
   font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
 }
 
@@ -94,19 +103,31 @@
 }
 
 .segmentBtn {
-  min-height: 34px;
-  padding: 0 0.8rem;
+  min-height: 36px;
+  padding: 0 0.85rem;
   font-family: var(--font-mono);
   font-size: 0.72rem;
   font-weight: 700;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--text-secondary);
   transition: background 150ms, color 150ms;
 }
 
+.segmentBtn + .segmentBtn {
+  border-left: 1px solid var(--border-color);
+}
+
 .segmentBtn[data-active='true'] {
   background: var(--accent);
   color: var(--ink-inverse);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .segmentBtn:not([data-active='true']):hover {
+    background: #181818;
+    color: var(--text-primary);
+  }
 }
 
 .status,
@@ -137,17 +158,25 @@
   display: flex;
   align-items: baseline;
   gap: 0.75rem;
-  padding: 0.875rem 0.25rem;
+  padding: 0.875rem 0.75rem;
+  margin: 0 -0.75rem;
   border-bottom: 1px solid var(--border-subtle);
+  transition: background-color 150ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .row:hover {
+    background: var(--bg-secondary);
+  }
 }
 
 .rank {
   flex: none;
-  min-width: 2.25ch;
+  min-width: 2.5ch;
   text-align: right;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 0.85rem;
+  font-size: 0.875rem;
   color: var(--text-muted);
 }
 
@@ -197,6 +226,7 @@
   gap: 0.25rem;
   color: var(--accent);
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .sep {
@@ -222,7 +252,7 @@
 }
 
 .loadMoreBtn {
-  min-height: 42px;
+  min-height: 44px;
   padding: 0 1.5rem;
   border: 1px solid var(--border-color);
   background: var(--bg-secondary);
@@ -231,7 +261,11 @@
   font-size: 0.78rem;
   font-weight: 700;
   letter-spacing: 0.05em;
-  transition: background 150ms, border-color 150ms, color 150ms;
+  transition:
+    background 150ms,
+    border-color 150ms,
+    color 150ms,
+    transform 120ms var(--ease-out);
 }
 
 .loadMoreBtn:disabled {
@@ -247,8 +281,31 @@
   }
 }
 
+.loadMoreBtn:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+  .segmentBtn {
+    min-height: 44px;
+  }
+}
+
 @media (max-width: 768px) {
   .page {
     padding: 1rem 0.75rem 3rem;
+  }
+
+  .row {
+    padding: 0.875rem 0.25rem;
+    margin: 0;
+  }
+
+  .metaLink {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 0.125rem;
+    margin: -0.625rem 0;
   }
 }
