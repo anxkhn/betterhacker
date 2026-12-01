@@ -6,7 +6,8 @@
   flex-direction: column;
 }
 
-.controlBar {
+.controlBar,
+.readBar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -73,27 +74,36 @@
   color: var(--text-muted);
 }
 
-.filteredPill {
+.filteredPill,
+.readBarBtn {
   font-family: var(--font-mono);
   font-size: 0.75rem;
   color: var(--text-secondary);
   border: 1px solid var(--border-color);
   background: var(--bg-primary);
-  padding: 0.25rem 0.5rem;
+  padding: 0.25rem 0.625rem;
+  transition:
+    color 150ms ease,
+    border-color 150ms ease,
+    background-color 150ms ease;
 }
 
-.filteredPill[data-active='true'] {
+.filteredPill[data-active='true'],
+.readBarBtn[data-active='true'] {
   border-color: var(--accent);
   color: var(--accent);
 }
 
-.clearHiddenBtn {
+.clearHiddenBtn,
+.readBarLink {
   font-family: var(--font-mono);
   font-size: 0.75rem;
   color: var(--text-muted);
+  transition: color 150ms ease;
 }
 
-.emptyFilter {
+.emptyFilter,
+.allReadNotice {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -158,6 +168,16 @@
     color: var(--text-primary);
     border-color: var(--accent);
   }
+
+  .readBarBtn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .readBarLink:hover {
+    color: var(--text-primary);
+    text-decoration: underline;
+  }
 }
 
 @media (max-width: 768px), (pointer: coarse) {
@@ -168,10 +188,13 @@
   .sortBtn,
   .filteredPill,
   .clearHiddenBtn,
-  .undoBtn {
+  .undoBtn,
+  .readBarBtn,
+  .readBarLink {
     min-height: 44px;
     display: inline-flex;
     align-items: center;
+    padding: 0 0.625rem;
   }
 
   .filterInput {

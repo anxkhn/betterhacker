@@ -7,6 +7,17 @@
   border-bottom: 1px solid var(--border-subtle);
   transition: background-color 150ms ease;
   position: relative;
+  scroll-margin-top: 76px;
+}
+
+.item:focus {
+  outline: none;
+}
+
+@media (max-width: 1023px) {
+  .item {
+    scroll-margin-top: 120px;
+  }
 }
 
 .item[data-density='compact'] {
@@ -18,12 +29,18 @@
   font-size: 1rem;
 }
 
-.item[data-dim-visited='true'] .title:visited {
+.item[data-dim-visited='true'] .title:visited,
+.item[data-dim-visited='true'][data-read='true'] .title {
   color: var(--text-muted);
 }
 
 .item[data-filtered='true'] {
   opacity: 0.55;
+}
+
+.item[data-selected='true'] {
+  background: var(--bg-secondary);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -123,12 +140,18 @@
 }
 
 .metaAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
   font-family: var(--font-mono);
   font-size: 0.75rem;
   color: var(--text-secondary);
   transition: color 150ms ease;
 }
 
+.metaAction[data-active='true'] {
+  color: var(--accent);
+}
 /* Visually hidden on desktop until keyboard-focused so non-mouse users can open the lightbox. */
 .desktopPreviewBtn {
   position: absolute;
@@ -162,7 +185,8 @@
 
 @media (hover: hover) and (pointer: fine) {
   .title:hover,
-  .item[data-dim-visited='true'] .title:visited:hover {
+  .item[data-dim-visited='true'] .title:visited:hover,
+  .item[data-dim-visited='true'][data-read='true'] .title:hover {
     color: var(--accent);
   }
 
@@ -171,6 +195,10 @@
   .metaAction:hover {
     text-decoration: underline;
     color: var(--text-primary);
+  }
+
+  .metaAction[data-active='true']:hover {
+    color: var(--accent);
   }
 }
 

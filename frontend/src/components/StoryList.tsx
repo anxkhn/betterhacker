@@ -16,6 +16,7 @@ import { X } from "lucide-react";
 import { useIntersectionObserver } from "../hooks/useIntersectionObserver";
 import { usePrefetchImages } from "../hooks/usePrefetchImages";
 import NewsItem, { type LightboxTrigger } from "./NewsItem";
+import { useFeedKeyboardNav } from "../hooks/useFeedKeyboardNav";
 import { PREVIEW_DIMENSIONS, useSettings } from "@/lib/settings";
 import {
   clearHiddenStories,
@@ -24,6 +25,14 @@ import {
   unhideStory,
   useFilters,
 } from "@/lib/filters";
+import { toggleBookmark, useBookmarks } from "@/lib/bookmarks";
+import {
+  clearReadHistory,
+  markAsRead,
+  setHideRead,
+  toggleRead,
+  useReadState,
+} from "@/lib/read-state";
 import { isHnItemUrl, HNItem } from "../hn-api";
 import { R2_BUCKET_URL } from "@/config";
 import { shotKeyForUrl } from "@/shot-key";
@@ -39,6 +48,7 @@ interface StoryListProps {
   hasMore: boolean;
   totalAvailable?: number;
   preloading?: boolean;
+  disableReadFilter?: boolean;
 }
 
 const BATCH_SIZE = 30;
@@ -154,7 +164,26 @@ export default function StoryList({
   hasMore,
   totalAvailable,
   preloading = false,
+  disableReadFilter = false,
 }: StoryListProps) {
+  const bookmarks = useBookmarks();
+  const bookmarkedIds = useMemo(
+    () => new Set(bookmarks.map((b) => b.id)),
+    [bookmarks]
+  );
+  const { readIds, hideRead } = useReadState();
+
+  const handleToggleBookmark = useCallback((item: HNItem) => {
+    toggleBookmark(item);
+  }, []);
+
+  const handleMarkRead = useCallback((id: number) => {
+    markAsRead(id);
+  }, []);
+
+  const handleToggleRead = useCallback((id: number) => {
+    toggleRead(id);
+  }, []);
   // stories.json is a snapshot and the live ranking shifts under it, so the two
   // sources can describe the same story. Merge on id.
   const allItems = useMemo(() => {
@@ -213,6 +242,14 @@ export default function StoryList({
     clearUndoToast();
   }, [undoHidden, clearUndoToast]);
 
+  const readInFeedCount = useMemo(() => {
+    let count = 0;
+    for (const item of allItems) {
+      if (readIds.has(item.id)) count += 1;
+    }
+    return count;
+  }, [allItems, readIds]);
+
   const trimmedQuery = filterQuery.trim().toLowerCase();
 
   const { displayedEntries, filteredOutCount } = useMemo(() => {
@@ -221,6 +258,9 @@ export default function StoryList({
 
     for (let i = 0; i < allItems.length; i += 1) {
       const item = allItems[i];
+      if (!disableReadFilter && hideRead && readIds.has(item.id)) {
+        continue;
+      }
       const muted = isStoryFilteredOut(item, filters);
       if (muted) {
         hiddenOrMuted += 1;
@@ -246,7 +286,7 @@ export default function StoryList({
     }
 
     return { displayedEntries: entries, filteredOutCount: hiddenOrMuted };
-  }, [allItems, filters, trimmedQuery, showFiltered, sortMode]);
+  }, [allItems, disableReadFilter, hideRead, readIds, filters, trimmedQuery, showFiltered, sortMode]);
 
   const itemCount = displayedEntries.length;
 
@@ -334,7 +374,11 @@ export default function StoryList({
         : ""
       : !moreToCome
         ? itemCount > 0
-          ? `End of top ${itemCount} stories`
+          ? disableReadFilter
+            ? `${itemCount} saved ${itemCount === 1 ? "story" : "stories"}`
+            : hideRead
+              ? `${itemCount} unread ${itemCount === 1 ? "story" : "stories"}`
+              : `End of top ${itemCount} stories`
           : allItems.length > 0
             ? ""
             : "You've reached the end."
@@ -511,6 +555,8 @@ export default function StoryList({
     [clearPreviewTimers]
   );
 
+  // If the hovered row unmounts (e.g. hideRead, hide story, or unbookmarking),
+  // dismiss the floating hover preview immediately so it cannot stay stuck.
   const hoveredRowStillVisible =
     displayItem !== null &&
     visibleItems.some((item) => item.id === displayItem.id);
@@ -653,6 +699,20 @@ export default function StoryList({
     ? `/item?id=${activeLightbox.item.id}`
     : "";
 
+  const handleOpenLightboxFromKeyboard = useCallback(
+    (item: HNItem, triggerEl: HTMLButtonElement | null) => {
+      handleOpenLightbox(item.id, triggerEl, true, "desktop_preview_btn");
+    },
+    [handleOpenLightbox]
+  );
+
+  const { selectedIndex } = useFeedKeyboardNav({
+    items: visibleItems,
+    openInNewTab: settings.openInNewTab,
+    onOpenPreview: handleOpenLightboxFromKeyboard,
+    disabled: activeLightbox !== null,
+  });
+
   return (
     <>
       <div className={styles.controlBar} data-clarity-unmask="true">
@@ -690,6 +750,28 @@ export default function StoryList({
             aria-label="Filter loaded stories by title, domain, or author"
             className={styles.filterInput}
           />
+          {!disableReadFilter && (readInFeedCount > 0 || hideRead) && (
+            <button
+              type="button"
+              className={styles.readBarBtn}
+              data-active={hideRead ? "true" : undefined}
+              aria-pressed={hideRead}
+              onClick={() => setHideRead(!hideRead)}
+            >
+              {hideRead
+                ? `Unread (${readInFeedCount} read hidden)`
+                : `Hide read (${readInFeedCount})`}
+            </button>
+          )}
+          {!disableReadFilter && readInFeedCount > 0 && hideRead && (
+            <button
+              type="button"
+              className={styles.readBarLink}
+              onClick={() => clearReadHistory()}
+            >
+              Clear read
+            </button>
+          )}
           {filteredOutCount > 0 && (
             <button
               type="button"
@@ -721,19 +803,31 @@ export default function StoryList({
 
       {displayedEntries.length === 0 && allItems.length > 0 ? (
         <div className={styles.emptyFilter}>
-          <p>No stories match your current filter.</p>
+          <p>
+            {trimmedQuery
+              ? "No stories match your current filter."
+              : !disableReadFilter && hideRead
+                ? `You have read all ${allItems.length} loaded stories in this feed.`
+                : "No stories match your current filter."}
+          </p>
           <button
             type="button"
             className={styles.resetFilterBtn}
             onClick={() => {
               if (trimmedQuery) {
                 setFilterQuery("");
+              } else if (!disableReadFilter && hideRead) {
+                setHideRead(false);
               } else {
                 setShowFiltered(true);
               }
             }}
           >
-            {trimmedQuery ? "Clear search filter" : "Show hidden/muted stories"}
+            {trimmedQuery
+              ? "Clear search filter"
+              : !disableReadFilter && hideRead
+                ? "Show read stories"
+                : "Show hidden/muted stories"}
           </button>
         </div>
       ) : (
@@ -749,12 +843,19 @@ export default function StoryList({
               item={item}
               rank={rank}
               visualIndex={idx}
+              storyIndex={idx}
+              selected={idx === selectedIndex}
               isHidden={filters.hiddenIds.has(item.id)}
               isFiltered={filtered}
               mobileView={settings.mobileView}
               density={settings.density}
               dimVisited={settings.dimVisited}
               openInNewTab={settings.openInNewTab}
+              bookmarked={bookmarkedIds.has(item.id)}
+              isRead={readIds.has(item.id)}
+              onToggleBookmark={handleToggleBookmark}
+              onMarkRead={handleMarkRead}
+              onToggleRead={handleToggleRead}
               onHide={handleHideStory}
               onUnhide={handleUnhideStory}
               onHoverEnter={handleHoverEnter}
@@ -1018,6 +1119,7 @@ export default function StoryList({
                   href={activeArticleUrl}
                   className={styles.shotDialogLink}
                   onClick={() => {
+                    markAsRead(activeLightbox.item.id);
                     clarityEvent("lightbox_open_article");
                     dialogRef.current?.close();
                   }}
@@ -1030,7 +1132,10 @@ export default function StoryList({
                   target={settings.openInNewTab ? "_blank" : undefined}
                   rel={settings.openInNewTab ? "noopener noreferrer" : undefined}
                   className={styles.shotDialogLink}
-                  onClick={() => clarityEvent("lightbox_open_article")}
+                  onClick={() => {
+                    markAsRead(activeLightbox.item.id);
+                    clarityEvent("lightbox_open_article");
+                  }}
                 >
                   Article
                 </a>
@@ -1039,6 +1144,7 @@ export default function StoryList({
                 href={activeCommentsUrl}
                 className={styles.shotDialogLink}
                 onClick={() => {
+                  markAsRead(activeLightbox.item.id);
                   clarityEvent("lightbox_open_comments");
                   dialogRef.current?.close();
                 }}
