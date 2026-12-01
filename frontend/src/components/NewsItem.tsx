@@ -22,6 +22,7 @@ export interface NewsItemProps {
   density: FeedDensity;
   dimVisited: boolean;
   openInNewTab: boolean;
+  onHide?: (item: HNItem) => void;
   onHoverEnter: (item: HNItem, e: React.PointerEvent<HTMLLIElement>) => void;
   onHoverMove: (id: number, e: React.PointerEvent<HTMLLIElement>) => void;
   onHoverLeave: (id: number) => void;
@@ -40,6 +41,7 @@ function NewsItemComponent({
   density,
   dimVisited,
   openInNewTab,
+  onHide,
   onHoverEnter,
   onHoverMove,
   onHoverLeave,
@@ -152,6 +154,19 @@ function NewsItemComponent({
           >
             {comments} {comments === 1 ? 'comment' : 'comments'}
           </Link>
+          {onHide && (
+            <>
+              <span className={styles.metaSep} aria-hidden="true">·</span>
+              <button
+                type="button"
+                className={styles.metaAction}
+                aria-label={`Hide ${item.title}`}
+                onClick={() => onHide(item)}
+              >
+                hide
+              </button>
+            </>
+          )}
           {shotUrl && !thumbFailed && (
             <button
               type="button"

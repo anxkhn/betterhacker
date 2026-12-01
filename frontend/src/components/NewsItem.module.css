@@ -118,6 +118,13 @@
   transition: color 150ms ease;
 }
 
+.metaAction {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  transition: color 150ms ease;
+}
+
 /* Visually hidden on desktop until keyboard-focused so non-mouse users can open the lightbox. */
 .desktopPreviewBtn {
   position: absolute;
@@ -156,7 +163,8 @@
   }
 
   .metaLink:hover,
-  .domainLink:hover {
+  .domainLink:hover,
+  .metaAction:hover {
     text-decoration: underline;
     color: var(--text-primary);
   }
@@ -197,7 +205,8 @@
     margin-top: 0;
   }
 
-  .metaLink {
+  .metaLink,
+  .metaAction {
     display: inline-flex;
     align-items: center;
     min-height: 44px;
