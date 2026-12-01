@@ -351,8 +351,7 @@
   }
 
   .savedBtn {
-    width: 44px;
-    height: 44px;
+    display: none;
   }
 
   .mobileNav {

@@ -164,3 +164,13 @@
     color: var(--accent);
   }
 }
+
+@media (max-width: 768px), (pointer: coarse) {
+  .backLink,
+  .actionBtn,
+  .dismissBtn {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+}

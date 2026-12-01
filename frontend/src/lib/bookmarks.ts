@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { HNItem } from '@/hn-api';
+import { extractDomain, sanitizeExternalUrl, timeAgo, type HNItem } from '@/hn-api';
 import { clarityEvent } from '@/lib/clarity';
 
 export interface SavedStory {
@@ -20,36 +20,63 @@ export interface SavedStory {
 export const BOOKMARKS_STORAGE_KEY = 'betterhacker:bookmarks';
 const BOOKMARKS_CHANGE_EVENT = 'betterhacker:bookmarks-change';
 const MAX_BOOKMARKS = 500;
+const VALID_SHOT_KEY_RE = /^(?:shots|screenshots)\/[a-zA-Z0-9._-]+(?:\?v=[a-zA-Z0-9._-]+)?$/;
 
 const EMPTY_BOOKMARKS: readonly SavedStory[] = [];
-let cachedRaw: string | null | undefined = undefined;
+let cachedPersistedRaw: string | null | undefined = undefined;
+let hasMemoryOverride = false;
 let cachedBookmarks: readonly SavedStory[] = EMPTY_BOOKMARKS;
 
-function isValidSavedStory(value: unknown): value is SavedStory {
+function isValidSavedStory(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
   return (
     typeof v.id === 'number' &&
-    Number.isFinite(v.id) &&
+    Number.isSafeInteger(v.id) &&
+    v.id > 0 &&
     typeof v.title === 'string' &&
-    v.title.length > 0
+    v.title.trim().length > 0
   );
 }
 
+function sanitizeShotKey(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return VALID_SHOT_KEY_RE.test(trimmed) ? trimmed : null;
+}
+
 function normalizeSavedStory(raw: Record<string, unknown>): SavedStory {
+  const id = Number(raw.id);
+  const safeUrl = sanitizeExternalUrl(typeof raw.url === 'string' ? raw.url : null);
+  const derivedDomain = safeUrl ? extractDomain(safeUrl) : null;
+  const rawDomain =
+    typeof raw.domain === 'string' && raw.domain.trim().length > 0
+      ? raw.domain.trim()
+      : undefined;
+  const time =
+    typeof raw.time === 'number' && Number.isFinite(raw.time) && raw.time > 0
+      ? raw.time
+      : Math.floor(Date.now() / 1000);
+
   return {
-    id: Number(raw.id),
-    title: String(raw.title),
-    url: typeof raw.url === 'string' ? raw.url : undefined,
-    domain: typeof raw.domain === 'string' ? raw.domain : undefined,
-    points: typeof raw.points === 'number' ? raw.points : 0,
-    user: typeof raw.user === 'string' ? raw.user : 'unknown',
-    time: typeof raw.time === 'number' ? raw.time : Math.floor(Date.now() / 1000),
-    time_ago: typeof raw.time_ago === 'string' ? raw.time_ago : '',
-    comments_count: typeof raw.comments_count === 'number' ? raw.comments_count : 0,
-    type: typeof raw.type === 'string' ? raw.type : 'story',
-    shot: typeof raw.shot === 'string' ? raw.shot : null,
-    savedAt: typeof raw.savedAt === 'number' ? raw.savedAt : Date.now(),
+    id,
+    title: String(raw.title).trim(),
+    url: safeUrl ?? undefined,
+    domain: derivedDomain ?? rawDomain,
+    points: typeof raw.points === 'number' && Number.isFinite(raw.points) ? raw.points : 0,
+    user: typeof raw.user === 'string' && raw.user.trim() ? raw.user.trim() : 'unknown',
+    time,
+    time_ago: timeAgo(time),
+    comments_count:
+      typeof raw.comments_count === 'number' && Number.isFinite(raw.comments_count)
+        ? raw.comments_count
+        : 0,
+    type: typeof raw.type === 'string' && raw.type.trim() ? raw.type.trim() : 'story',
+    shot: sanitizeShotKey(raw.shot),
+    savedAt:
+      typeof raw.savedAt === 'number' && Number.isFinite(raw.savedAt)
+        ? raw.savedAt
+        : Date.now(),
   };
 }
 
@@ -62,9 +89,10 @@ function parseBookmarks(raw: string | null): readonly SavedStory[] {
     const out: SavedStory[] = [];
     for (const entry of parsed) {
       if (!isValidSavedStory(entry)) continue;
-      if (seen.has(entry.id)) continue;
-      seen.add(entry.id);
-      out.push(normalizeSavedStory(entry as unknown as Record<string, unknown>));
+      const id = Number(entry.id);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(normalizeSavedStory(entry));
       if (out.length >= MAX_BOOKMARKS) break;
     }
     return out;
@@ -77,8 +105,12 @@ export function getBookmarks(): readonly SavedStory[] {
   if (typeof window === 'undefined') return EMPTY_BOOKMARKS;
   try {
     const raw = window.localStorage.getItem(BOOKMARKS_STORAGE_KEY);
-    if (raw === cachedRaw) return cachedBookmarks;
-    cachedRaw = raw;
+    if (hasMemoryOverride && raw === cachedPersistedRaw) {
+      return cachedBookmarks;
+    }
+    if (raw === cachedPersistedRaw) return cachedBookmarks;
+    cachedPersistedRaw = raw;
+    hasMemoryOverride = false;
     cachedBookmarks = parseBookmarks(raw);
     return cachedBookmarks;
   } catch {
@@ -93,6 +125,7 @@ function getServerSnapshot(): readonly SavedStory[] {
 function subscribe(callback: () => void): () => void {
   const onStorage = (e: StorageEvent) => {
     if (e.key === null || e.key === BOOKMARKS_STORAGE_KEY) {
+      hasMemoryOverride = false;
       callback();
     }
   };
@@ -104,18 +137,22 @@ function subscribe(callback: () => void): () => void {
   };
 }
 
-function commitBookmarks(next: readonly SavedStory[]): void {
-  if (typeof window === 'undefined') return;
+function commitBookmarks(next: readonly SavedStory[]): boolean {
+  if (typeof window === 'undefined') return false;
   const trimmed = next.slice(0, MAX_BOOKMARKS);
   const serialized = JSON.stringify(trimmed);
-  cachedRaw = serialized;
   cachedBookmarks = trimmed;
+  let persisted = false;
   try {
     window.localStorage.setItem(BOOKMARKS_STORAGE_KEY, serialized);
+    cachedPersistedRaw = serialized;
+    hasMemoryOverride = false;
+    persisted = true;
   } catch {
-    // Ignore private browsing or storage quota errors; in-memory cache still updates.
+    hasMemoryOverride = true;
   }
   window.dispatchEvent(new CustomEvent(BOOKMARKS_CHANGE_EVENT));
+  return persisted;
 }
 
 export function useBookmarks(): readonly SavedStory[] {
@@ -130,7 +167,7 @@ export function toggleBookmark(item: HNItem): boolean {
     clarityEvent('bookmark_remove');
     return false;
   }
-  const saved: SavedStory = {
+  const saved = normalizeSavedStory({
     id: item.id,
     title: item.title,
     url: item.url,
@@ -138,12 +175,11 @@ export function toggleBookmark(item: HNItem): boolean {
     points: item.points,
     user: item.user,
     time: item.time,
-    time_ago: item.time_ago,
     comments_count: item.comments_count,
     type: item.type,
     shot: item.shot ?? null,
     savedAt: Date.now(),
-  };
+  });
   commitBookmarks([saved, ...current]);
   clarityEvent('bookmark_add');
   return true;
@@ -173,7 +209,11 @@ export function exportBookmarksJson(): string {
   );
 }
 
-export function importBookmarksJson(raw: string): { added: number; total: number } {
+export function importBookmarksJson(raw: string): {
+  added: number;
+  total: number;
+  persisted: boolean;
+} {
   const parsed = JSON.parse(raw);
   const incoming: unknown[] = Array.isArray(parsed)
     ? parsed
@@ -184,17 +224,20 @@ export function importBookmarksJson(raw: string): { added: number; total: number
         })();
 
   const current = getBookmarks();
+  const remainingSlots = Math.max(0, MAX_BOOKMARKS - current.length);
   const existingIds = new Set(current.map((s) => s.id));
   const additions: SavedStory[] = [];
   for (const entry of incoming) {
+    if (additions.length >= remainingSlots) break;
     if (!isValidSavedStory(entry)) continue;
-    if (existingIds.has(entry.id)) continue;
-    existingIds.add(entry.id);
-    additions.push(normalizeSavedStory(entry as unknown as Record<string, unknown>));
+    const id = Number(entry.id);
+    if (existingIds.has(id)) continue;
+    existingIds.add(id);
+    additions.push(normalizeSavedStory(entry));
   }
 
-  const merged = [...additions, ...current].slice(0, MAX_BOOKMARKS);
-  commitBookmarks(merged);
+  const merged = [...additions, ...current];
+  const persisted = commitBookmarks(merged);
   clarityEvent('bookmarks_import');
-  return { added: additions.length, total: merged.length };
+  return { added: additions.length, total: merged.length, persisted };
 }

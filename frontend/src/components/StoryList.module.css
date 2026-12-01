@@ -66,6 +66,16 @@
   }
 }
 
+@media (max-width: 768px), (pointer: coarse) {
+  .readBarBtn,
+  .readBarLink {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    padding: 0 0.625rem;
+  }
+}
+
 /* Single shared desktop hover preview */
 .previewAnchor {
   position: fixed;

@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Bookmark, Download, Upload, Trash2 } from 'lucide-react';
 import StoryList from '@/components/StoryList';
+import { timeAgo, type HNItem } from '@/hn-api';
 import {
   clearBookmarks,
   exportBookmarksJson,
@@ -12,6 +13,9 @@ import {
 } from '@/lib/bookmarks';
 import { clarityEvent, initClarity } from '@/lib/clarity';
 import styles from './page.module.css';
+
+const EMPTY_API_STORIES: HNItem[] = [];
+const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 
 export default function SavedView() {
   const bookmarks = useBookmarks();
@@ -24,6 +28,15 @@ export default function SavedView() {
     clarityEvent('saved_page_view');
   }, []);
 
+  const savedItems = useMemo<HNItem[]>(
+    () =>
+      bookmarks.map((b) => ({
+        ...b,
+        time_ago: timeAgo(b.time),
+      })),
+    [bookmarks]
+  );
+
   const handleExport = () => {
     const json = exportBookmarksJson();
     const blob = new Blob([json], { type: 'application/json' });
@@ -32,19 +45,28 @@ export default function SavedView() {
     link.href = url;
     link.download = `betterhacker-bookmarks-${new Date().toISOString().slice(0, 10)}.json`;
     link.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     clarityEvent('bookmarks_export');
-    setStatusMsg(`Exported ${bookmarks.length} saved ${bookmarks.length === 1 ? 'story' : 'stories'}.`);
+    setStatusMsg(
+      `Exported ${bookmarks.length} saved ${bookmarks.length === 1 ? 'story' : 'stories'}.`
+    );
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (file.size > MAX_IMPORT_BYTES) {
+      setStatusMsg('Import failed: file exceeds the 5 MB limit.');
+      return;
+    }
     try {
       const text = await file.text();
-      const { added, total } = importBookmarksJson(text);
-      setStatusMsg(`Imported ${added} new ${added === 1 ? 'story' : 'stories'} (${total} total).`);
+      const { added, total, persisted } = importBookmarksJson(text);
+      const persistNote = persisted ? '' : ' (kept in memory only; browser storage is full)';
+      setStatusMsg(
+        `Imported ${added} new ${added === 1 ? 'story' : 'stories'} (${total} total)${persistNote}.`
+      );
     } catch (err) {
       setStatusMsg(
         err instanceof Error ? `Import failed: ${err.message}` : 'Import failed: invalid JSON file.'
@@ -123,20 +145,22 @@ export default function SavedView() {
         </p>
       </header>
 
-      {statusMsg && (
-        <div className={styles.statusBanner} role="status" aria-live="polite">
-          <span>{statusMsg}</span>
-          <button
-            type="button"
-            className={styles.dismissBtn}
-            onClick={() => setStatusMsg(null)}
-          >
-            DISMISS
-          </button>
-        </div>
-      )}
+      <div role="status" aria-live="polite">
+        {statusMsg && (
+          <div className={styles.statusBanner}>
+            <span>{statusMsg}</span>
+            <button
+              type="button"
+              className={styles.dismissBtn}
+              onClick={() => setStatusMsg(null)}
+            >
+              DISMISS
+            </button>
+          </div>
+        )}
+      </div>
 
-      {bookmarks.length === 0 ? (
+      {savedItems.length === 0 ? (
         <div className={styles.emptyState}>
           <Bookmark size={28} className={styles.emptyIcon} aria-hidden="true" />
           <p className={styles.emptyTitle}>No saved stories yet</p>
@@ -150,8 +174,8 @@ export default function SavedView() {
       ) : (
         <div className={styles.listWrap}>
           <StoryList
-            r2Stories={[...bookmarks]}
-            apiStories={[]}
+            r2Stories={savedItems}
+            apiStories={EMPTY_API_STORIES}
             loadingMore={false}
             hasMore={false}
             disableReadFilter

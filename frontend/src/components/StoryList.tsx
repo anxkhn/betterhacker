@@ -272,7 +272,11 @@ export default function StoryList({
     ? "Loading more stories..."
     : !moreToCome
       ? itemCount > 0
-        ? `End of top ${itemCount} stories`
+        ? disableReadFilter
+          ? `${itemCount} saved ${itemCount === 1 ? "story" : "stories"}`
+          : hideRead
+            ? `${itemCount} unread ${itemCount === 1 ? "story" : "stories"}`
+            : `End of top ${itemCount} stories`
         : "You've reached the end."
       : "";
   void totalAvailable;
@@ -447,20 +451,38 @@ export default function StoryList({
     [clearPreviewTimers]
   );
 
+  // If the hovered row unmounts (e.g. hideRead or unbookmarking on /saved),
+  // dismiss the floating hover preview immediately so it cannot stay stuck.
+  const hoveredRowStillVisible =
+    displayItem !== null &&
+    visibleItems.some((item) => item.id === displayItem.id);
+
+  useEffect(() => {
+    if (displayItem && !hoveredRowStillVisible) {
+      clearPreviewTimers();
+      hoveredIdRef.current = null;
+      activeRowRef.current = null;
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- sync floating portal with unmounted row
+      setPreviewOpen(false);
+      setDisplayItem(null);
+      setLastReadyPath(null);
+      setBackdropPath(null);
+    }
+  }, [displayItem, hoveredRowStillVisible, clearPreviewTimers]);
+
   // --- Shared swipeable lightbox dialog ---
   const shotStories = useMemo(() => {
     const result: Array<{ item: HNItem; rank: number; shotUrl: string }> = [];
-    for (let i = 0; i < visibleItems.length; i += 1) {
-      const item = visibleItems[i];
+    for (const { item, rank } of visibleEntries) {
       if (!item.shot) continue;
       result.push({
         item,
-        rank: i + 1,
+        rank,
         shotUrl: `${R2_BUCKET_URL}/${item.shot}`,
       });
     }
     return result;
-  }, [visibleItems]);
+  }, [visibleEntries]);
 
   const [lightboxId, setLightboxId] = useState<number | null>(null);
   const [zoomed, setZoomed] = useState(false);
@@ -876,6 +898,7 @@ export default function StoryList({
                   href={activeArticleUrl}
                   className={styles.shotDialogLink}
                   onClick={() => {
+                    markAsRead(activeLightbox.item.id);
                     clarityEvent("lightbox_open_article");
                     dialogRef.current?.close();
                   }}
@@ -888,7 +911,10 @@ export default function StoryList({
                   target={settings.openInNewTab ? "_blank" : undefined}
                   rel={settings.openInNewTab ? "noopener noreferrer" : undefined}
                   className={styles.shotDialogLink}
-                  onClick={() => clarityEvent("lightbox_open_article")}
+                  onClick={() => {
+                    markAsRead(activeLightbox.item.id);
+                    clarityEvent("lightbox_open_article");
+                  }}
                 >
                   Article
                 </a>
@@ -897,6 +923,7 @@ export default function StoryList({
                 href={activeCommentsUrl}
                 className={styles.shotDialogLink}
                 onClick={() => {
+                  markAsRead(activeLightbox.item.id);
                   clarityEvent("lightbox_open_comments");
                   dialogRef.current?.close();
                 }}

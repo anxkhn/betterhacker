@@ -16,8 +16,9 @@ const EMPTY_SNAPSHOT: ReadStateSnapshot = {
   hideRead: false,
 };
 
-let cachedIdsRaw: string | null | undefined = undefined;
-let cachedHideRaw: string | null | undefined = undefined;
+let cachedPersistedIdsRaw: string | null | undefined = undefined;
+let cachedPersistedHideRaw: string | null | undefined = undefined;
+let hasMemoryOverride = false;
 let cachedOrder: number[] = [];
 let cachedSnapshot: ReadStateSnapshot = EMPTY_SNAPSHOT;
 
@@ -29,7 +30,7 @@ function parseReadIds(raw: string | null): number[] {
     const seen = new Set<number>();
     const out: number[] = [];
     for (const id of parsed) {
-      if (typeof id === 'number' && Number.isFinite(id) && !seen.has(id)) {
+      if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0 && !seen.has(id)) {
         seen.add(id);
         out.push(id);
       }
@@ -45,11 +46,19 @@ export function getReadState(): ReadStateSnapshot {
   try {
     const idsRaw = window.localStorage.getItem(READ_IDS_STORAGE_KEY);
     const hideRaw = window.localStorage.getItem(HIDE_READ_STORAGE_KEY);
-    if (idsRaw === cachedIdsRaw && hideRaw === cachedHideRaw) {
+    if (
+      hasMemoryOverride &&
+      idsRaw === cachedPersistedIdsRaw &&
+      hideRaw === cachedPersistedHideRaw
+    ) {
       return cachedSnapshot;
     }
-    cachedIdsRaw = idsRaw;
-    cachedHideRaw = hideRaw;
+    if (idsRaw === cachedPersistedIdsRaw && hideRaw === cachedPersistedHideRaw) {
+      return cachedSnapshot;
+    }
+    cachedPersistedIdsRaw = idsRaw;
+    cachedPersistedHideRaw = hideRaw;
+    hasMemoryOverride = false;
     cachedOrder = parseReadIds(idsRaw);
     cachedSnapshot = {
       readIds: new Set(cachedOrder),
@@ -72,6 +81,7 @@ function subscribe(callback: () => void): () => void {
       e.key === READ_IDS_STORAGE_KEY ||
       e.key === HIDE_READ_STORAGE_KEY
     ) {
+      hasMemoryOverride = false;
       callback();
     }
   };
@@ -83,20 +93,24 @@ function subscribe(callback: () => void): () => void {
   };
 }
 
-function commitReadIds(order: number[]): void {
+function commitState(order: number[], hideRead: boolean): void {
   if (typeof window === 'undefined') return;
   const trimmed = order.slice(-MAX_READ_IDS);
-  const serialized = JSON.stringify(trimmed);
+  const serializedIds = JSON.stringify(trimmed);
+  const serializedHide = String(hideRead);
   cachedOrder = trimmed;
-  cachedIdsRaw = serialized;
   cachedSnapshot = {
     readIds: new Set(trimmed),
-    hideRead: cachedSnapshot.hideRead,
+    hideRead,
   };
   try {
-    window.localStorage.setItem(READ_IDS_STORAGE_KEY, serialized);
+    window.localStorage.setItem(READ_IDS_STORAGE_KEY, serializedIds);
+    window.localStorage.setItem(HIDE_READ_STORAGE_KEY, serializedHide);
+    cachedPersistedIdsRaw = serializedIds;
+    cachedPersistedHideRaw = serializedHide;
+    hasMemoryOverride = false;
   } catch {
-    // Ignore storage quota or private browsing errors.
+    hasMemoryOverride = true;
   }
   window.dispatchEvent(new CustomEvent(READ_STATE_CHANGE_EVENT));
 }
@@ -108,42 +122,32 @@ export function useReadState(): ReadStateSnapshot {
 export function markAsRead(id: number): void {
   const state = getReadState();
   if (state.readIds.has(id)) return;
-  commitReadIds([...cachedOrder, id]);
+  commitState([...cachedOrder, id], state.hideRead);
 }
 
 export function toggleRead(id: number): boolean {
   const state = getReadState();
   if (state.readIds.has(id)) {
-    commitReadIds(cachedOrder.filter((existing) => existing !== id));
+    commitState(
+      cachedOrder.filter((existing) => existing !== id),
+      state.hideRead
+    );
     clarityEvent('story_mark_unread');
     return false;
   }
-  commitReadIds([...cachedOrder, id]);
+  commitState([...cachedOrder, id], state.hideRead);
   clarityEvent('story_mark_read');
   return true;
 }
 
 export function setHideRead(next: boolean): void {
-  if (typeof window === 'undefined') return;
   const state = getReadState();
   if (state.hideRead === next) return;
-  const raw = String(next);
-  cachedHideRaw = raw;
-  cachedSnapshot = {
-    readIds: state.readIds,
-    hideRead: next,
-  };
-  try {
-    window.localStorage.setItem(HIDE_READ_STORAGE_KEY, raw);
-  } catch {
-    // Ignore storage errors.
-  }
-  window.dispatchEvent(new CustomEvent(READ_STATE_CHANGE_EVENT));
+  commitState(cachedOrder, next);
   clarityEvent(next ? 'hide_read_on' : 'hide_read_off');
 }
 
 export function clearReadHistory(): void {
-  commitReadIds([]);
-  setHideRead(false);
+  commitState([], false);
   clarityEvent('read_history_clear');
 }

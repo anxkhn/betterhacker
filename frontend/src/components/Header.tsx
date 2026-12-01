@@ -28,7 +28,11 @@ const NAV = [
   { label: 'jobs', href: '/jobs' },
 ] as const;
 
-const MOBILE_NAV = [{ label: 'top', href: '/' }, ...NAV] as const;
+const MOBILE_NAV = [
+  { label: 'top', href: '/' },
+  ...NAV,
+  { label: 'saved', href: '/saved' },
+] as const;
 
 export default function Header() {
   const pathname = usePathname();
@@ -172,6 +176,7 @@ export default function Header() {
           <Link
             href="/saved"
             className={styles.savedBtn}
+            aria-current={isSavedPage ? 'page' : undefined}
             data-active={isSavedPage ? 'true' : undefined}
             aria-label={
               bookmarks.length > 0
@@ -190,7 +195,9 @@ export default function Header() {
               aria-hidden="true"
             />
             {bookmarks.length > 0 && (
-              <span className={styles.savedBadge}>{bookmarks.length}</span>
+              <span className={styles.savedBadge} aria-hidden="true">
+                {bookmarks.length}
+              </span>
             )}
           </Link>
 
