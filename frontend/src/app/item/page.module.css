@@ -303,7 +303,7 @@
   align-items: center;
   gap: 0.25rem;
   padding: 0.3rem 0.6rem;
-  background: rgba(5, 5, 5, 0.88);
+  background: var(--header-bg);
   border: 1px solid var(--border-color);
   font-family: var(--font-mono);
   font-size: 0.72rem;
@@ -425,7 +425,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .segmentBtn:not([data-active='true']):hover {
-    background: #181818;
+    background: var(--surface-hover);
     color: var(--text-primary);
   }
 }

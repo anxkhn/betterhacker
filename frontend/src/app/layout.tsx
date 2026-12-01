@@ -4,6 +4,7 @@ import "./globals.css";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import EngagementToast from "@/components/EngagementToast";
+import ThemeSync from "@/components/ThemeSync";
 import styles from "./layout.module.css";
 import { R2_BUCKET_URL, SITE_DESCRIPTION, SITE_NAME, SITE_URL } from "@/config";
 
@@ -66,8 +67,11 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#050505",
-  colorScheme: "dark",
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#050505" },
+    { media: "(prefers-color-scheme: light)", color: "#f6f6ef" },
+  ],
+  colorScheme: "dark light",
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
@@ -95,14 +99,21 @@ const jsonLd = {
   publisher: { "@type": "Person", name: "anxkhn", url: "https://github.com/anxkhn" },
 };
 
+const THEME_INIT_SCRIPT = `(function(){try{var raw=localStorage.getItem('betterhacker:settings');var s=raw?JSON.parse(raw):{};var t=s&&s.theme==='light'?'light':s&&s.theme==='system'?(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):'dark';var f=s&&(s.fontSize==='sm'||s.fontSize==='lg')?s.fontSize:'md';var r=document.documentElement;r.dataset.theme=t;r.dataset.fontSize=f;r.style.colorScheme=t;}catch(e){}})();`;
+
 export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${mono.variable} ${sans.variable}`}>
+    <html
+      lang="en"
+      className={`${mono.variable} ${sans.variable}`}
+      suppressHydrationWarning
+    >
       <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         <link rel="preconnect" href="https://hacker-news.firebaseio.com" />
         <link rel="preconnect" href="https://hn.algolia.com" />
         {previewOrigin && <link rel="preconnect" href={previewOrigin} />}
@@ -112,6 +123,7 @@ export default function RootLayout({
         />
       </head>
       <body>
+        <ThemeSync />
         <a href="#main" className={styles.skipLink}>
           Skip to content
         </a>

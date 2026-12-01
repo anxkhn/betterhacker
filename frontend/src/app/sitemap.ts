@@ -6,7 +6,7 @@ export const dynamic = 'force-static';
 export default function sitemap(): MetadataRoute.Sitemap {
   const now = new Date();
   const base = SITE_URL.replace(/\/$/, '');
-  const routes = ['', '/new', '/best', '/ask', '/show', '/jobs', '/search', '/settings'];
+  const routes = ['', '/new', '/past', '/best', '/ask', '/show', '/jobs', '/search', '/settings'];
   return routes.map((route, idx) => ({
     url: `${base}${route}/`,
     lastModified: now,
