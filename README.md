@@ -31,7 +31,7 @@
 <br />
 
 > [!NOTE]
-> BetterHacker is a read-only Hacker News client. All six feeds (`/`, `/new`, `/best`, `/ask`, `/show`, `/jobs`), nested discussions (`/item?id=...`), user profiles (`/user?id=...`), Algolia search (`/search?q=...`), domain feeds (`/from?site=...`), and preferences (`/settings`) render natively inside the app.
+> BetterHacker is a read-only Hacker News client. All feeds (`/`, `/new`, `/past`, `/best`, `/ask`, `/show`, `/jobs`), nested discussions with `root`/`parent`/`prev`/`next` jump links (`/item?id=...`), user profiles (`/user?id=...`), Algolia search (`/search?q=...`), domain feeds (`/from?site=...`), local bookmarks (`/saved`), and preferences (`/settings`) render natively inside the app.
 
 ## Features
 
@@ -39,7 +39,11 @@
 | --- | --- |
 | **Desktop hover previews** | Row-anchored WebP previews (configurable S/M/L/XL in `/settings`) with squircle corners (`corner-shape: squircle`), locked on the Y axis per row with a bounded horizontal glide corridor and zero flicker between rows. |
 | **Mobile inline & lightbox UX** | Legible `16:9` previews right beneath each title while scrolling, an icon toggle to switch between Previews and Compact mode, in-header search, and a swipeable tap-to-zoom `<dialog>` lightbox. |
-| **Complete native HN navigation** | Browse `top`, `new`, `best`, `ask`, `show`, and `jobs` feeds, open nested collapsible comment threads with inline page previews (`/item?id=...`), inspect user profiles and submission history (`/user?id=...`), search all of HN via Algolia (`/search?q=...`), and filter stories by domain (`/from?site=...`). |
+| **Complete native HN navigation** | Browse `top`, `new`, `past` (date-picker archive back to 2007), `best`, `ask`, `show`, and `jobs` feeds, open nested collapsible comment threads with `root`/`parent`/`prev`/`next` jump links and a floating next-thread button (`/item?id=...`), inspect user profiles (`/user?id=...`), search all of HN via Algolia (`/search?q=...`), and filter stories by domain (`/from?site=...`). |
+| **Bookmarks & persistent read tracking** | Save stories locally to `/saved` with one-click JSON export and import, track read stories across sessions, and hide already-read stories from any feed. |
+| **Hide stories, mute filters & feed sort** | Hide individual stories with an Undo toast, mute noisy domains or keywords in `/settings`, and sort or live-filter loaded stories by Rank, Points, Comments, or Newest. |
+| **Keyboard navigation** | Navigate feeds with `j`/`k`, open articles (`o`/`Enter`), discussions (`c`), or previews (`p`), focus search (`/`), jump between feeds (`g`+`t`/`n`/`b`/`a`/`s`/`j`), and open the shortcuts modal (`?`). |
+| **Dark, light paper & text sizing** | Switch between Dark, Light paper, and System themes with anti-flash hydration and Small/Default/Large text scaling in `/settings`. |
 | **500-story background preloading** | Hydrates up to 500 HN stories per feed in memory in bounded waves after first paint, paired with sequential waterfall image prefetching ahead of your scroll position. |
 | **Clean captures at 125% zoom** | Runs uBlock Origin Lite (with annoyances rulesets), 1Hosts Xtra ad/tracker blocking on third-party subresources, CMP/cookie-banner suppression, and native 125% tab zoom. |
 | **Browser-free PDF previews** | Detects `.pdf` URLs and `application/pdf` responses and renders page 1 directly to WebP via `pdftoppm` or Ghostscript + `ffmpeg` without launching Chromium. |
@@ -48,13 +52,17 @@
 
 ## Screenshots
 
-| Discussion threads (`/item?id=...`) | User profiles (`/user?id=...`) |
+| Ranked feed with sort, filter & curation | Discussion threads (`/item?id=...`) |
 | --- | --- |
-| ![BetterHacker native discussion thread with inline preview](docs/screenshots/discussion.png) | ![BetterHacker native user profile page](docs/screenshots/user-profile.png) |
+| ![BetterHacker feed with sort, filter, bookmarks, read tracking, and hide](docs/screenshots/feed.png) | ![BetterHacker native discussion thread with comment navigation](docs/screenshots/discussion.png) |
 
-| Native search (`/search?q=...`) | Domain feeds (`/from?site=...`) |
+| Past front-page archive (`/past`) | Light paper theme & settings (`/settings`) |
 | --- | --- |
-| ![BetterHacker native Algolia search](docs/screenshots/search.png) | ![BetterHacker native domain submissions feed](docs/screenshots/from-domain.png) |
+| ![BetterHacker past front-page date archive](docs/screenshots/past.png) | ![BetterHacker settings in light paper theme](docs/screenshots/settings-light.png) |
+
+| Native search (`/search?q=...`) | User profiles (`/user?id=...`) |
+| --- | --- |
+| ![BetterHacker native Algolia search](docs/screenshots/search.png) | ![BetterHacker native user profile page](docs/screenshots/user-profile.png) |
 
 ## Architecture
 
