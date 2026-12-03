@@ -44,23 +44,32 @@ export function usePrefetchImages(
             });
         }
 
-        async function runWaterfall() {
-            for (const key of keysToFetch) {
-                if (cancelled) return;
+        async function runPool() {
+            const queue = keysToFetch.filter((key) => {
                 const url = `${R2_BUCKET_URL}/${key}`;
-                if (prefetchedRef.current.has(key) || requestedUrls.has(url)) continue;
-
-                requestedUrls.add(url);
-                await loadOne(url);
-                prefetchedRef.current.add(key);
-            }
+                return !prefetchedRef.current.has(key) && !requestedUrls.has(url);
+            });
+            let index = 0;
+            const concurrency = 4;
+            await Promise.all(
+                Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+                    while (!cancelled && index < queue.length) {
+                        const key = queue[index++];
+                        const url = `${R2_BUCKET_URL}/${key}`;
+                        if (prefetchedRef.current.has(key) || requestedUrls.has(url)) continue;
+                        requestedUrls.add(url);
+                        await loadOne(url);
+                        prefetchedRef.current.add(key);
+                    }
+                })
+            );
         }
 
         const timer = window.setTimeout(() => {
             if (!cancelled) {
-                void runWaterfall();
+                void runPool();
             }
-        }, 150);
+        }, 100);
 
         return () => {
             cancelled = true;

@@ -54,13 +54,23 @@ const renderer = new Renderer({
   captureTimeoutMs: 16_000,
   rejectBotWalls: true,
   requireBlocker: true,
+  maxConcurrent: CONCURRENCY,
 });
 activeRenderer = renderer;
 
 let running = true;
 let consecutiveErrors = 0;
+let consecutiveInfraFailures = 0;
+const INFRA_BREAKER_THRESHOLD = 3;
+const INFRA_BREAKER_PAUSE_MS = 130_000;
 const inFlight = new Set<Promise<boolean>>();
 let wakeSleep: (() => void) | undefined;
+
+function isInfraFailure(message: string): boolean {
+  return /Failed to launch|executable doesn't exist|uBOL extension missing|uBOL filtering did not initialize|serviceworker|Target page, context or browser has been closed|Renderer closed/i.test(
+    message
+  );
+}
 
 const sleep = (ms: number) =>
   new Promise<void>((resolve) => {
@@ -118,8 +128,17 @@ async function processJob(job: Job): Promise<boolean> {
     const target = publicTarget(job.url);
     const domain = target.hostname.replace(/^www\./i, '');
     image = await renderer.render(job.url, { url: job.url, domain });
+    consecutiveInfraFailures = 0;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    if (isInfraFailure(message)) {
+      consecutiveInfraFailures++;
+      console.error(
+        `infra fail (${consecutiveInfraFailures}/${INFRA_BREAKER_THRESHOLD}) ${job.urlKey} ${message}`
+      );
+      return false;
+    }
+    consecutiveInfraFailures = 0;
     await reportFailure(job, message);
     console.warn(`fail  ${job.urlKey}  ${Date.now() - started}ms  ${job.url}  ${message}`);
     return false;
@@ -166,6 +185,14 @@ async function main(): Promise<void> {
   }
 
   while (running) {
+    if (consecutiveInfraFailures >= INFRA_BREAKER_THRESHOLD) {
+      console.error(
+        `circuit breaker open after ${consecutiveInfraFailures} renderer infra failures; pausing claims for ${INFRA_BREAKER_PAUSE_MS}ms so Cloudflare backstop can take over`
+      );
+      await sleep(INFRA_BREAKER_PAUSE_MS);
+      consecutiveInfraFailures = 0;
+      continue;
+    }
     try {
       const n = await tick();
       consecutiveErrors = 0;

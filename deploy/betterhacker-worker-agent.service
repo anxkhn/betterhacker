@@ -1,0 +1,22 @@
+[Unit]
+Description=BetterHacker Cloudflare Worker screenshot agent (uBOL + 1Hosts + 110% zoom)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/betterhacker/agent
+ExecStart=/usr/bin/env node --experimental-strip-types src/index.ts
+EnvironmentFile=-%h/.config/betterhacker-capture.env
+EnvironmentFile=%h/.config/betterhacker-worker-agent.env
+Restart=always
+RestartSec=10
+MemoryMax=1G
+CPUQuota=200%
+TasksMax=256
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+UMask=0022
+
+[Install]
+WantedBy=default.target

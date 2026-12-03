@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS shots (
 -- degenerate into full table scans and burn D1 rows-read quota on every poll.
 CREATE INDEX IF NOT EXISTS idx_shots_queue ON shots (status, next_retry_at, enqueued_at);
 CREATE INDEX IF NOT EXISTS idx_shots_lease ON shots (status, lease_until);
+CREATE INDEX IF NOT EXISTS idx_shots_captured ON shots (status, captured_at);
 
 -- Cache of HN item metadata so we do not re-fetch item/{id}.json every run.
 -- This is what keeps us under the 50 external-subrequest cap on Workers Free.
@@ -66,3 +67,17 @@ CREATE TABLE IF NOT EXISTS agents (
 );
 
 CREATE INDEX IF NOT EXISTS idx_agents_seen ON agents (last_seen);
+
+-- Privacy-respecting view counters (no IPs, no user agents, no cookies).
+CREATE TABLE IF NOT EXISTS views_daily (
+  day   TEXT NOT NULL,                     -- YYYY-MM-DD (UTC)
+  path  TEXT NOT NULL,                     -- allowlisted route ('/', '/new', etc.)
+  views INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, path)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS views_total (
+  id    INTEGER PRIMARY KEY CHECK (id = 1),
+  views INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO views_total (id, views) VALUES (1, 0);
