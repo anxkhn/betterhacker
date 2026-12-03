@@ -13,6 +13,7 @@ export interface ShotRow {
   next_retry_at: number;
   enqueued_at: number;
   captured_at: number | null;
+  source: 'agent' | 'backstop' | null;
 }
 
 export interface StoryRow {
@@ -112,7 +113,7 @@ export async function getShots(
     const placeholders = part.map(() => '?').join(',');
     const { results } = await db
       .prepare(
-        `SELECT url_key, url, status, attempts, next_retry_at, enqueued_at, captured_at
+        `SELECT url_key, url, status, attempts, next_retry_at, enqueued_at, captured_at, source
          FROM shots WHERE url_key IN (${placeholders})`
       )
       .bind(...part)
@@ -515,5 +516,97 @@ export async function getViews(
   return {
     total: totalRow?.views ?? 0,
     today: todayRow?.views ?? 0,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Real User Monitoring (RUM) hover & image smoothness telemetry               */
+/* -------------------------------------------------------------------------- */
+
+export type RumViewport = 'mobile' | 'tablet' | 'desktop';
+export type RumSource = 'agent' | 'backstop' | 'derived';
+
+export interface RumBucketUpdate {
+  viewport: RumViewport;
+  source: RumSource;
+  sessions: number;
+  b0: number;
+  b1: number;
+  b2: number;
+  b3: number;
+  err: number;
+  sumMs: number;
+}
+
+export async function recordRumBatch(
+  db: D1Database,
+  day: string,
+  updates: RumBucketUpdate[]
+): Promise<void> {
+  if (updates.length === 0) return;
+  const stmt = db.prepare(
+    `INSERT INTO rum_daily (day, viewport, source, sessions, b0, b1, b2, b3, err, sum_ms)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(day, viewport, source) DO UPDATE SET
+       sessions = rum_daily.sessions + excluded.sessions,
+       b0       = rum_daily.b0 + excluded.b0,
+       b1       = rum_daily.b1 + excluded.b1,
+       b2       = rum_daily.b2 + excluded.b2,
+       b3       = rum_daily.b3 + excluded.b3,
+       err      = rum_daily.err + excluded.err,
+       sum_ms   = rum_daily.sum_ms + excluded.sum_ms`
+  );
+  await db.batch(
+    updates.map((u) =>
+      stmt.bind(day, u.viewport, u.source, u.sessions, u.b0, u.b1, u.b2, u.b3, u.err, u.sumMs)
+    )
+  );
+}
+
+export interface RumRow {
+  day: string;
+  viewport: RumViewport;
+  source: RumSource;
+  sessions: number;
+  b0: number;
+  b1: number;
+  b2: number;
+  b3: number;
+  err: number;
+  sum_ms: number;
+}
+
+export async function getTelemetrySummary(
+  db: D1Database,
+  sinceDay: string
+): Promise<{
+  shotsBySource: Record<string, number>;
+  rows: RumRow[];
+}> {
+  const [shotsRes, rumRes] = await Promise.all([
+    db
+      .prepare(
+        `SELECT COALESCE(source, 'unknown') AS source, COUNT(*) AS n
+           FROM shots
+          WHERE status = 'ok'
+          GROUP BY source`
+      )
+      .all<{ source: string; n: number }>(),
+    db
+      .prepare(
+        `SELECT day, viewport, source, sessions, b0, b1, b2, b3, err, sum_ms
+           FROM rum_daily
+          WHERE day >= ?
+          ORDER BY day DESC, viewport, source`
+      )
+      .bind(sinceDay)
+      .all<RumRow>(),
+  ]);
+
+  const shotsBySource: Record<string, number> = {};
+  for (const r of shotsRes.results ?? []) shotsBySource[r.source] = r.n;
+  return {
+    shotsBySource,
+    rows: rumRes.results ?? [],
   };
 }

@@ -17,6 +17,8 @@ export interface HNItem {
    * is always the case for stories fetched straight from the HN API.
    */
   shot?: string | null;
+  /** Which renderer produced the shot ('agent' = Azure Hermes, 'backstop' = Cloudflare). */
+  shot_source?: 'agent' | 'backstop';
 }
 
 export interface HNComment {
