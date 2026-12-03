@@ -36,6 +36,8 @@ export interface FrontendStory {
   comments_count: number;
   /** R2 object key for this story's screenshot, or null if not captured yet. */
   shot: string | null;
+  /** Which renderer produced the shot ('agent' = Azure Hermes, 'backstop' = Cloudflare). */
+  shot_source?: 'agent' | 'backstop';
 }
 
 const HN_API_BASE = 'https://hacker-news.firebaseio.com/v0';

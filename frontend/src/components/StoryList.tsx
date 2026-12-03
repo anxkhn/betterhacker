@@ -35,6 +35,7 @@ import {
 } from "@/lib/read-state";
 import { isHnItemUrl, HNItem } from "../hn-api";
 import { R2_BUCKET_URL } from "@/config";
+import { recordPreviewError, recordPreviewLoad } from "@/lib/rum";
 import { shotKeyForUrl } from "@/shot-key";
 import { clarityEvent, clarityTag, clarityUpgrade } from "@/lib/clarity";
 import pageStyles from "../app/page.module.css";
@@ -444,6 +445,7 @@ export default function StoryList({
   const statusToken = `${displayItem?.id ?? ""}|${activeHoverKey ?? ""}|${
     displayItem?.shot ? "published" : "derived"
   }`;
+  const hoverStartedAtRef = useRef<number>(0);
   const [hoverStatus, setHoverStatus] = useState<"loading" | "ready" | "missing">(
     "loading"
   );
@@ -510,6 +512,7 @@ export default function StoryList({
         previewAnchorRef.current.dataset.tracking = "false";
         previewAnchorRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`;
       }
+      hoverStartedAtRef.current = performance.now();
       setDisplayItem(item);
       setPreviewOpen(true);
     },
@@ -939,6 +942,11 @@ export default function StoryList({
                     onLoad={() => {
                       setHoverStatus("ready");
                       setLastReadyPath(hoverThumbnailPath);
+                      const src = displayItem?.shot_source ?? "derived";
+                      if (hoverStartedAtRef.current > 0) {
+                        recordPreviewLoad(src, performance.now() - hoverStartedAtRef.current);
+                        hoverStartedAtRef.current = 0;
+                      }
                       if (
                         displayItem &&
                         !shownHoverIdsRef.current.has(displayItem.id)
@@ -947,7 +955,11 @@ export default function StoryList({
                         clarityEvent("hover_preview_shown");
                       }
                     }}
-                    onError={() => setHoverStatus("missing")}
+                    onError={() => {
+                      setHoverStatus("missing");
+                      recordPreviewError(displayItem?.shot_source ?? "derived");
+                      hoverStartedAtRef.current = 0;
+                    }}
                     data-state={effectiveHoverStatus}
                     className={styles.previewImg}
                   />

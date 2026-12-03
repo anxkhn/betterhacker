@@ -82,3 +82,19 @@ CREATE TABLE IF NOT EXISTS views_total (
   views INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO views_total (id, views) VALUES (1, 0);
+
+-- Daily aggregated Real User Monitoring (RUM) histograms for hover & image smoothness.
+-- At most 9 rows per UTC day (3 viewports x 3 sources); zero PII, zero cookies.
+CREATE TABLE IF NOT EXISTS rum_daily (
+  day      TEXT NOT NULL,                  -- YYYY-MM-DD (UTC)
+  viewport TEXT NOT NULL,                  -- 'mobile' | 'tablet' | 'desktop'
+  source   TEXT NOT NULL,                  -- 'agent' | 'backstop' | 'derived'
+  sessions INTEGER NOT NULL DEFAULT 0,
+  b0       INTEGER NOT NULL DEFAULT 0,     -- < 32ms (instant / browser cache hit)
+  b1       INTEGER NOT NULL DEFAULT 0,     -- 32..149ms (fast CDN edge hit)
+  b2       INTEGER NOT NULL DEFAULT 0,     -- 150..399ms (noticeable wait)
+  b3       INTEGER NOT NULL DEFAULT 0,     -- >= 400ms (slow / cold miss)
+  err      INTEGER NOT NULL DEFAULT 0,     -- missing / 404 / error
+  sum_ms   INTEGER NOT NULL DEFAULT 0,     -- sum of observed load ms
+  PRIMARY KEY (day, viewport, source)
+) WITHOUT ROWID;

@@ -16,6 +16,7 @@ import {
   getBudget,
   getKnownStories,
   getShots,
+  getTelemetrySummary,
   getViews,
   lastAgentSeen,
   markFailed,
@@ -27,10 +28,14 @@ import {
   putStories,
   queueStats,
   reclaimExpiredLeases,
+  recordRumBatch,
   recordView,
   staleJobs,
   touchAgent,
   utcDay,
+  type RumBucketUpdate,
+  type RumSource,
+  type RumViewport,
 } from './store';
 import type { StoryHint } from '../../agent/src/fallback-card';
 
@@ -512,6 +517,7 @@ async function publishFeed(
         refreshTimeAgo({
           ...story,
           shot: done ? `${r2KeyFor(row.url_key!)}${version}` : null,
+          ...(done && shotRow?.source ? { shot_source: shotRow.source } : {}),
         })
       );
     } catch {
@@ -638,6 +644,144 @@ export default {
               ...cors,
             },
           });
+        }
+        return new Response('method not allowed', { status: 405, headers: { ...cors, ...SEC_HEADERS } });
+      }
+
+      if (path === '/telemetry') {
+        const cors = corsHeaders(request);
+        if (request.method === 'OPTIONS') {
+          return new Response(null, { status: 204, headers: cors });
+        }
+        if (request.method === 'POST') {
+          const origin = request.headers.get('Origin') ?? '';
+          const ua = request.headers.get('User-Agent') ?? '';
+          const secFetchSite = request.headers.get('Sec-Fetch-Site');
+          const cfBot = (request as Request & { cf?: { botManagement?: { verifiedBot?: boolean } } }).cf
+            ?.botManagement?.verifiedBot;
+          if (!ALLOWED_ORIGINS.has(origin) || !secFetchSite || cfBot || BOT_UA_RE.test(ua)) {
+            return new Response(null, { status: 204, headers: { ...cors, ...SEC_HEADERS } });
+          }
+          if (env.RL_VIEWS) {
+            const { success } = await env.RL_VIEWS.limit({ key: await clientKey(request, 'rum') });
+            if (!success) {
+              return new Response(null, { status: 204, headers: { ...cors, ...SEC_HEADERS } });
+            }
+          }
+          const text = await readCapped(request, 1024);
+          if (text !== null) {
+            try {
+              const parsed = JSON.parse(text) as {
+                v?: unknown;
+                s?: unknown;
+                b?: unknown;
+              };
+              const validViewports = new Set<RumViewport>(['mobile', 'tablet', 'desktop']);
+              const validSources = new Set<RumSource>(['agent', 'backstop', 'derived']);
+              const viewport =
+                typeof parsed.v === 'string' && validViewports.has(parsed.v as RumViewport)
+                  ? (parsed.v as RumViewport)
+                  : null;
+              const isNewSession = parsed.s === 1 ? 1 : 0;
+              const buckets =
+                parsed.b && typeof parsed.b === 'object'
+                  ? (parsed.b as Record<string, unknown>)
+                  : null;
+              if (viewport && buckets) {
+                const clamp = (val: unknown, max: number) =>
+                  typeof val === 'number' && Number.isFinite(val) && val > 0
+                    ? Math.min(max, Math.floor(val))
+                    : 0;
+                const updates: RumBucketUpdate[] = [];
+                let sessionAssigned = false;
+                for (const [src, raw] of Object.entries(buckets)) {
+                  if (!validSources.has(src as RumSource) || !Array.isArray(raw) || raw.length < 6) {
+                    continue;
+                  }
+                  const b0 = clamp(raw[0], 200);
+                  const b1 = clamp(raw[1], 200);
+                  const b2 = clamp(raw[2], 200);
+                  const b3 = clamp(raw[3], 200);
+                  const err = clamp(raw[4], 200);
+                  const sumMs = clamp(raw[5], 300_000);
+                  const count = b0 + b1 + b2 + b3 + err;
+                  if (count === 0 && !isNewSession) continue;
+                  updates.push({
+                    viewport,
+                    source: src as RumSource,
+                    sessions: !sessionAssigned ? isNewSession : 0,
+                    b0,
+                    b1,
+                    b2,
+                    b3,
+                    err,
+                    sumMs,
+                  });
+                  sessionAssigned = true;
+                }
+                if (updates.length > 0) {
+                  ctx.waitUntil(recordRumBatch(env.DB, utcDay(), updates).catch(() => undefined));
+                }
+              }
+            } catch {
+              // Ignore malformed telemetry payloads quietly.
+            }
+          }
+          return new Response(null, { status: 204, headers: { ...cors, ...SEC_HEADERS } });
+        }
+        if (request.method === 'GET') {
+          if (!authorized(request, env)) {
+            return new Response('unauthorized', { status: 401, headers: SEC_HEADERS });
+          }
+          const since = utcDay(new Date(Date.now() - 6 * 86_400_000));
+          const { shotsBySource, rows } = await getTelemetrySummary(env.DB, since);
+          let sessions = 0;
+          let b0 = 0;
+          let b1 = 0;
+          let b2 = 0;
+          let b3 = 0;
+          let err = 0;
+          let sumMs = 0;
+          for (const r of rows) {
+            sessions += r.sessions;
+            b0 += r.b0;
+            b1 += r.b1;
+            b2 += r.b2;
+            b3 += r.b3;
+            err += r.err;
+            sumMs += r.sum_ms;
+          }
+          const loaded = b0 + b1 + b2 + b3;
+          const total = loaded + err;
+          const percentileBucket = (p: number) => {
+            if (loaded === 0) return null;
+            const target = loaded * p;
+            if (b0 >= target) return '<32ms (instant)';
+            if (b0 + b1 >= target) return '32-150ms (fast)';
+            if (b0 + b1 + b2 >= target) return '150-400ms (noticeable)';
+            return '>=400ms (slow)';
+          };
+          return Response.json(
+            {
+              since,
+              shotsBySource,
+              summary: {
+                sessions,
+                totalEvents: total,
+                loaded,
+                errors: err,
+                instantPct: loaded > 0 ? Number(((b0 / loaded) * 100).toFixed(1)) : null,
+                smoothPct: loaded > 0 ? Number((((b0 + b1) / loaded) * 100).toFixed(1)) : null,
+                errorPct: total > 0 ? Number(((err / total) * 100).toFixed(1)) : null,
+                meanMs: loaded > 0 ? Math.round(sumMs / loaded) : null,
+                p50: percentileBucket(0.5),
+                p95: percentileBucket(0.95),
+                p99: percentileBucket(0.99),
+              },
+              rows,
+            },
+            { headers: SEC_HEADERS }
+          );
         }
         return new Response('method not allowed', { status: 405, headers: { ...cors, ...SEC_HEADERS } });
       }
