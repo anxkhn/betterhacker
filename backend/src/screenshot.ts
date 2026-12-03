@@ -292,7 +292,7 @@ async function captureSession(
               }
             }
 
-            win.scrollTo?.(0, 0);
+            win.scrollTo?.({ top: 0, left: 0, behavior: 'instant' });
           },
           { knownCmp: KNOWN_CMP_SELECTOR, knownAria: KNOWN_ARIA_CONSENT_SELECTOR }
         )
