@@ -66,6 +66,11 @@ async function captureQuick(
       timeout: cfg.timeoutMs,
     },
     waitForTimeout: cfg.settleMs,
+    addStyleTag: [
+      {
+        content: `${KNOWN_CMP_SELECTOR} { display: none !important; visibility: hidden !important; }`,
+      },
+    ],
     screenshotOptions: {
       type: 'webp',
       quality: cfg.quality,

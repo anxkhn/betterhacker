@@ -395,6 +395,7 @@ export interface RenderConfig {
   rejectBotWalls?: boolean;
   useBlocker?: boolean;
   requireBlocker?: boolean;
+  maxConcurrent?: number;
 }
 
 export const DEFAULT_RENDER: RenderConfig = {
@@ -515,7 +516,8 @@ export class Renderer {
 
   async render(url: string, hint?: StoryHint): Promise<Buffer> {
     this.#lastUsed = Date.now();
-    while (this.#active >= 2 && !this.#closed) {
+    const maxConcurrent = Math.max(1, this.#cfg.maxConcurrent ?? 2);
+    while (this.#active >= maxConcurrent && !this.#closed) {
       await new Promise<void>((resolve) => this.#waiting.push(resolve));
     }
     if (this.#closed) throw new CaptureError('capture_failed', 'Renderer closed');

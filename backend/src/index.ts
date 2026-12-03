@@ -6,7 +6,7 @@ import {
   type FrontendStory,
   type HNFeedType,
 } from './hn-api';
-import { normalizeUrl, r2KeyFor, urlKey } from './url-key';
+import { normalizeUrl, r2KeyFor, r2ObjectKey, urlKey } from './url-key';
 import { DEFAULT_CAPTURE, capture, type BrowserRunBinding } from './screenshot';
 import {
   addBudget,
@@ -289,13 +289,13 @@ export async function runOnce(env: Env): Promise<RunReport> {
       const lastChance = job.attempts >= cfg.maxAttempts - 1;
       try {
         const result = await capture(env.BROWSER, job.url, DEFAULT_CAPTURE, lastChance);
-        await env.SCREENSHOTS.put(r2KeyFor(job.urlKey), result.body, {
+        await env.SCREENSHOTS.put(r2ObjectKey(r2KeyFor(job.urlKey)), result.body, {
           httpMetadata: {
             contentType: 'image/webp',
             cacheControl: 'public, max-age=2592000, immutable',
           },
         });
-        await markOk(env.DB, job.urlKey, result.body.byteLength, 'backstop');
+        await markOk(env.DB, job.urlKey, result.body.byteLength, 'backstop', job.url);
         remaining -= result.browserMs;
         spentThisRun += result.browserMs;
         capturedThisRun++;
@@ -335,8 +335,8 @@ export async function runOnce(env: Env): Promise<RunReport> {
   let orderChanged = false;
   if (report.newStories === 0 && report.backstopped === 0 && !metadataChanged) {
     const [existing, topFeedHead] = await Promise.all([
-      env.SCREENSHOTS.get('stories.json'),
-      env.SCREENSHOTS.head('feeds/top.json'),
+      env.SCREENSHOTS.get(r2ObjectKey('stories.json')),
+      env.SCREENSHOTS.head(r2ObjectKey('feeds/top.json')),
     ]);
     if (!existing || !topFeedHead) {
       orderChanged = true;
@@ -396,11 +396,11 @@ async function publishFeed(
   const body = JSON.stringify(out);
   if (feed === 'top') {
     await Promise.all([
-      env.SCREENSHOTS.put('stories.json', body, { httpMetadata: FEED_HTTP_METADATA }),
-      env.SCREENSHOTS.put('feeds/top.json', body, { httpMetadata: FEED_HTTP_METADATA }),
+      env.SCREENSHOTS.put(r2ObjectKey('stories.json'), body, { httpMetadata: FEED_HTTP_METADATA }),
+      env.SCREENSHOTS.put(r2ObjectKey('feeds/top.json'), body, { httpMetadata: FEED_HTTP_METADATA }),
     ]);
   } else {
-    await env.SCREENSHOTS.put(`feeds/${feed}.json`, body, {
+    await env.SCREENSHOTS.put(r2ObjectKey(`feeds/${feed}.json`), body, {
       httpMetadata: FEED_HTTP_METADATA,
     });
   }
@@ -474,18 +474,49 @@ export default {
           return new Response('invalid webp', { status: 400 });
         }
 
-        await env.SCREENSHOTS.put(r2KeyFor(key), body, {
+        const rawUrl = url.searchParams.get('url');
+        const normalizedUrl = rawUrl !== null ? normalizeUrl(rawUrl) : null;
+        if (rawUrl !== null) {
+          if (!normalizedUrl) {
+            return new Response('invalid url', { status: 400 });
+          }
+          const expectedKey = await urlKey(normalizedUrl);
+          if (expectedKey !== key) {
+            return new Response('key does not match url', { status: 400 });
+          }
+        }
+        const skipRepublish = url.searchParams.get('skipRepublish') === '1';
+
+        await env.SCREENSHOTS.put(r2ObjectKey(r2KeyFor(key)), body, {
           httpMetadata: {
             contentType: 'image/webp',
             cacheControl: 'public, max-age=2592000, immutable',
           },
         });
-        await markOk(env.DB, key, body.byteLength, 'agent');
+        await markOk(env.DB, key, body.byteLength, 'agent', normalizedUrl ?? undefined);
         await addBudget(env.DB, utcDay(), 0, 0, 1);
 
         // Out of band so the agent is not blocked on it.
-        ctx.waitUntil(republish(env).catch(() => undefined));
+        if (!skipRepublish) {
+          ctx.waitUntil(republish(env).catch(() => undefined));
+        }
         return Response.json({ ok: true, bytes: body.byteLength });
+      }
+
+      if (path === '/jobs/publish-feeds' && request.method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as { feed?: HNFeedType };
+        const allowedFeeds: HNFeedType[] = ['top', 'new', 'best', 'ask', 'show', 'jobs'];
+        const feed: HNFeedType =
+          body.feed && allowedFeeds.includes(body.feed) ? body.feed : 'top';
+        const cfg = tuning(env);
+        const depth = feed === 'top' ? cfg.storyDepth : SECONDARY_FEED_DEPTH;
+        const ids = await getFeedStoryIds(feed, depth);
+        const known = await getKnownStories(env.DB, ids);
+        if (known.size === 0) {
+          return Response.json({ ok: true, feed, count: 0, skipped: true });
+        }
+        await publishFeed(env, feed, ids);
+        return Response.json({ ok: true, feed, count: known.size });
       }
 
       if (path === '/jobs/fail' && request.method === 'POST') {

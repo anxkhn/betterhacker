@@ -44,11 +44,11 @@ const HYDRATE_WAVE_SIZE = 40;
 
 const FEED_CONFIG: Record<FeedName, { endpoint: string; limit: number }> = {
   top: { endpoint: 'topstories.json', limit: 500 },
-  new: { endpoint: 'newstories.json', limit: 200 },
-  best: { endpoint: 'beststories.json', limit: 200 },
-  ask: { endpoint: 'askstories.json', limit: 100 },
-  show: { endpoint: 'showstories.json', limit: 100 },
-  jobs: { endpoint: 'jobstories.json', limit: 100 },
+  new: { endpoint: 'newstories.json', limit: 500 },
+  best: { endpoint: 'beststories.json', limit: 500 },
+  ask: { endpoint: 'askstories.json', limit: 500 },
+  show: { endpoint: 'showstories.json', limit: 500 },
+  jobs: { endpoint: 'jobstories.json', limit: 500 },
 };
 
 async function fetchJson<T>(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<T> {
