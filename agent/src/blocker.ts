@@ -91,7 +91,7 @@ export async function setCaptureZoom(context: BrowserContext, page: Page): Promi
       tabs.find((tab: any) => tab.url && !tab.url.startsWith('chrome-extension://'));
     if (!tab) throw new Error('Capture tab not found');
     await chrome.tabs.setZoomSettings(tab.id, { mode: 'automatic', scope: 'per-tab' });
-    await chrome.tabs.setZoom(tab.id, 1.25);
-    if (Math.abs(await chrome.tabs.getZoom(tab.id) - 1.25) > 0.001) throw new Error('Native zoom did not apply');
+    await chrome.tabs.setZoom(tab.id, 1.1);
+    if (Math.abs(await chrome.tabs.getZoom(tab.id) - 1.1) > 0.001) throw new Error('Native zoom did not apply');
   }, page.url());
 }

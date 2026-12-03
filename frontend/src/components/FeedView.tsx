@@ -10,6 +10,7 @@ import {
   getStoriesFromIds,
 } from "@/hn-api";
 import { R2_STORIES_JSON_URL, feedJsonUrl } from "@/config";
+import { shotKeyForUrl } from "@/shot-key";
 import StoryList from "@/components/StoryList";
 import { clarityTag, initClarity } from "@/lib/clarity";
 
@@ -54,9 +55,12 @@ function buildShotMap(items: unknown): Map<number, string> {
   return map;
 }
 
-function attachShot(item: HNItem, shotById: Map<number, string>): HNItem {
-  const shot = shotById.get(item.id);
-  return shot ? { ...item, shot } : item;
+async function attachShotAsync(item: HNItem, shotById: Map<number, string>): Promise<HNItem> {
+  const existing = shotById.get(item.id);
+  if (existing) return { ...item, shot: existing };
+  if (item.shot || !item.url) return item;
+  const derived = await shotKeyForUrl(item.url);
+  return derived ? { ...item, shot: derived } : item;
 }
 
 export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
@@ -102,7 +106,7 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
       const jsonUrl = feedJsonUrl(feed);
       const [r2Result, idsResult] = await Promise.allSettled([
         fetch(jsonUrl, {
-          cache: 'no-store',
+          cache: 'no-cache',
           signal: controller.signal,
         }).then(res => {
           if (!res.ok) throw new Error(`${jsonUrl} responded ${res.status}`);
@@ -141,7 +145,7 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
           getStoriesFromIds(ids.slice(0, BATCH_SIZE), controller.signal),
           feed !== 'top'
             ? fetch(R2_STORIES_JSON_URL, {
-                cache: 'no-store',
+                cache: 'no-cache',
                 signal: controller.signal,
               }).then(res => {
                 if (!res.ok) throw new Error(`stories.json responded ${res.status}`);
@@ -156,7 +160,9 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
         }
 
         if (fallbackItemsResult.status === 'fulfilled') {
-          stories = fallbackItemsResult.value.map(item => attachShot(item, shotById));
+          stories = await Promise.all(
+            fallbackItemsResult.value.map(item => attachShotAsync(item, shotById))
+          );
           usedHnFallback = stories.length > 0;
         } else if (!controller.signal.aborted) {
           apiFailed = true;
@@ -238,14 +244,14 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
           );
           if (cancelled || generationRef.current !== gen) return;
 
-          const fresh: HNItem[] = [];
+          const rawFresh: HNItem[] = [];
           for (let i = 0; i < results.length; i++) {
             const result = results[i];
             if (result.status === 'fulfilled') {
               const item = result.value;
               if (item !== null && !loadedIdsRef.current.has(item.id)) {
                 loadedIdsRef.current.add(item.id);
-                fresh.push(attachShot(item, shotByIdRef.current));
+                rawFresh.push(item);
               }
             } else if (!controller.signal.aborted) {
               const failedId = waveIds[i];
@@ -255,7 +261,11 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
             }
           }
 
-          if (fresh.length > 0) {
+          if (rawFresh.length > 0) {
+            const fresh = await Promise.all(
+              rawFresh.map(item => attachShotAsync(item, shotByIdRef.current))
+            );
+            if (cancelled || generationRef.current !== gen) return;
             const next = [...apiStoriesRef.current, ...fresh];
             apiStoriesRef.current = next;
             setApiStories(next);
@@ -284,7 +294,7 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
               const item = result.value;
               if (item !== null && !loadedIdsRef.current.has(item.id)) {
                 loadedIdsRef.current.add(item.id);
-                fresh.push(attachShot(item, shotByIdRef.current));
+                fresh.push(await attachShotAsync(item, shotByIdRef.current));
               }
             }
           }
@@ -345,7 +355,7 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
         const result = results[i];
         if (result.status === 'fulfilled') {
           if (result.value !== null) {
-            validItems.push(attachShot(result.value, shotByIdRef.current));
+            validItems.push(await attachShotAsync(result.value, shotByIdRef.current));
           }
         } else {
           console.error(`Error fetching item ${nextIds[i]}:`, result.reason);
@@ -406,7 +416,7 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
     const id = window.setInterval(async () => {
       if (document.hidden) return;
       try {
-        const res = await fetch(jsonUrl, { cache: 'no-store' });
+        const res = await fetch(jsonUrl, { cache: 'no-cache' });
         if (!res.ok) return;
         const fresh = await res.json();
         if (cancelled || !Array.isArray(fresh) || fresh.length === 0) return;

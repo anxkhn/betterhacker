@@ -23,7 +23,7 @@ test('full installed 1Hosts list blocks common ad hosts', async () => {
   assert.equal(blocksHostname(hosts, 'example.com'), false);
 });
 
-test('official extension filters a real page before cleanup and applies native 125% zoom in isolated profiles', async () => {
+test('official extension filters a real page before cleanup and applies native 110% zoom in isolated profiles', async () => {
   const server = createServer((_req, res) => {
     res.setHeader('Content-Type', 'text/html');
     res.end(`<!doctype html><title>Public fixture</title><style>p {font-size:16px} #onetrust-banner-sdk {position:fixed;bottom:0;height:100px;background:red}</style>
@@ -64,9 +64,9 @@ test('official extension filters a real page before cleanup and applies native 1
         });
         assert.equal(metrics.adResult, 'blocked');
         assert.equal(metrics.banner, 'none');
-        assert.equal(metrics.dpr, 1.25);
-        assert.equal(metrics.width, 1024);
-        assert.equal(metrics.height, 576);
+        assert.ok(Math.abs(metrics.dpr - 1.1) < 0.01);
+        assert.ok(Math.abs(metrics.width - 1164) <= 1);
+        assert.ok(Math.abs(metrics.height - 655) <= 1);
         assert.equal(metrics.font, '16px');
         assert.equal(metrics.inline, '');
         assert.match(metrics.article, /Research about cookies/);

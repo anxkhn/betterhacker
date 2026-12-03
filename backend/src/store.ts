@@ -24,6 +24,7 @@ export interface Job {
   urlKey: string;
   url: string;
   attempts: number;
+  storyPayload?: string | null;
 }
 
 /** D1 caps bound parameters at 100 per query. */
@@ -188,20 +189,23 @@ export async function staleJobs(
   const now = nowSec();
   const { results } = await db
     .prepare(
-      `SELECT url_key, url, attempts FROM shots
-        WHERE status IN ('pending', 'retry')
-          AND next_retry_at <= ?
-          AND enqueued_at <= ?
-        ORDER BY enqueued_at ASC
+      `SELECT s.url_key, s.url, s.attempts,
+              (SELECT st.payload FROM stories st WHERE st.url_key = s.url_key ORDER BY st.seen_at DESC LIMIT 1) AS story_payload
+         FROM shots s
+        WHERE s.status IN ('pending', 'retry')
+          AND s.next_retry_at <= ?
+          AND s.enqueued_at <= ?
+        ORDER BY s.enqueued_at ASC
         LIMIT ?`
     )
     .bind(now, now - olderThanSec, max)
-    .all<{ url_key: string; url: string; attempts: number }>();
+    .all<{ url_key: string; url: string; attempts: number; story_payload: string | null }>();
 
   return (results ?? []).map((r) => ({
     urlKey: r.url_key,
     url: r.url,
     attempts: r.attempts,
+    storyPayload: r.story_payload,
   }));
 }
 
@@ -404,4 +408,105 @@ export async function pruneAgents(db: D1Database, olderThanSec: number): Promise
     .bind(nowSec() - olderThanSec)
     .run();
   return res.meta?.changes ?? 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 7-day recycling & on-demand priority queue                                  */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Find captured shots older than `maxAgeSec` (default 7 days) that are not
+ * currently referenced by any cached story, delete them from D1, and return
+ * their url_keys so the caller can delete the corresponding R2 objects.
+ */
+export async function pruneExpiredShots(
+  db: D1Database,
+  maxAgeSec: number,
+  limit = 200
+): Promise<string[]> {
+  const cutoff = nowSec() - maxAgeSec;
+  const { results } = await db
+    .prepare(
+      `DELETE FROM shots
+        WHERE url_key IN (
+          SELECT s.url_key
+            FROM shots s
+           WHERE s.status = 'ok'
+             AND s.captured_at IS NOT NULL
+             AND s.captured_at < ?
+             AND NOT EXISTS (SELECT 1 FROM stories st WHERE st.url_key = s.url_key)
+           ORDER BY s.captured_at ASC
+           LIMIT ?
+        )
+          AND status = 'ok'
+          AND captured_at IS NOT NULL
+          AND captured_at < ?
+          AND NOT EXISTS (SELECT 1 FROM stories st WHERE st.url_key = shots.url_key)
+        RETURNING url_key`
+    )
+    .bind(cutoff, limit, cutoff)
+    .all<{ url_key: string }>();
+
+  return (results ?? []).map((r) => r.url_key);
+}
+
+/**
+ * Enqueue a recycled or missing HN story URL if it belongs to a known story in
+ * D1 and is not already queued, claimed, completed, or dead. Uses current
+ * timestamp so active-passive failover (Azure Hermes first, Cloudflare backstop
+ * only when Azure is offline) is preserved.
+ */
+export async function enqueuePriority(
+  db: D1Database,
+  urlKey: string,
+  url: string
+): Promise<'queued' | 'exists' | 'unknown_story'> {
+  const known = await db
+    .prepare(`SELECT 1 AS ok FROM stories WHERE url_key = ? LIMIT 1`)
+    .bind(urlKey)
+    .first<{ ok: number }>();
+  if (!known) return 'unknown_story';
+
+  const res = await db
+    .prepare(
+      `INSERT INTO shots (url_key, url, status, enqueued_at, next_retry_at, attempts)
+       VALUES (?, ?, 'pending', ?, 0, 0)
+       ON CONFLICT(url_key) DO NOTHING`
+    )
+    .bind(urlKey, url, nowSec())
+    .run();
+  return (res.meta?.changes ?? 0) > 0 ? 'queued' : 'exists';
+}
+
+/* -------------------------------------------------------------------------- */
+/* View counters                                                               */
+/* -------------------------------------------------------------------------- */
+
+export async function recordView(db: D1Database, day: string, path: string): Promise<void> {
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO views_daily (day, path, views) VALUES (?, ?, 1)
+         ON CONFLICT(day, path) DO UPDATE SET views = views + 1`
+      )
+      .bind(day, path),
+    db.prepare(`UPDATE views_total SET views = views + 1 WHERE id = 1`),
+  ]);
+}
+
+export async function getViews(
+  db: D1Database,
+  day: string
+): Promise<{ total: number; today: number }> {
+  const [totalRow, todayRow] = await Promise.all([
+    db.prepare(`SELECT views FROM views_total WHERE id = 1`).first<{ views: number }>(),
+    db
+      .prepare(`SELECT COALESCE(SUM(views), 0) AS views FROM views_daily WHERE day = ?`)
+      .bind(day)
+      .first<{ views: number }>(),
+  ]);
+  return {
+    total: totalRow?.views ?? 0,
+    today: todayRow?.views ?? 0,
+  };
 }

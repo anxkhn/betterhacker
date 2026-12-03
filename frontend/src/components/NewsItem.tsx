@@ -4,7 +4,39 @@ import { memo, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { Bookmark, Check, Triangle } from 'lucide-react';
-import { R2_BUCKET_URL } from '@/config';
+import { R2_BUCKET_URL, WORKER_API_URL } from '@/config';
+
+const requestedMissingUrls = new Set<string>();
+const MAX_MISSING_REQUESTS_PER_SESSION = 15;
+function requestMissingScreenshot(rawUrl?: string): void {
+  if (
+    !rawUrl ||
+    requestedMissingUrls.size >= MAX_MISSING_REQUESTS_PER_SESSION ||
+    requestedMissingUrls.has(rawUrl) ||
+    !/^https?:\/\//i.test(rawUrl)
+  ) {
+    return;
+  }
+  requestedMissingUrls.add(rawUrl);
+  try {
+    const payload = JSON.stringify({ url: rawUrl });
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      navigator.sendBeacon(
+        `${WORKER_API_URL}/jobs/request`,
+        new Blob([payload], { type: 'text/plain' })
+      );
+      return;
+    }
+    void fetch(`${WORKER_API_URL}/jobs/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: payload,
+      keepalive: true,
+    }).catch(() => undefined);
+  } catch {
+    // Best-effort background enqueue.
+  }
+}
 import { isHnItemUrl, type HNItem } from '@/hn-api';
 import { clarityEvent, clarityTag } from '@/lib/clarity';
 import type { FeedDensity, MobileViewMode } from '@/lib/settings';
@@ -265,7 +297,10 @@ function NewsItemComponent({
               data-loaded={thumbLoaded || undefined}
               className={styles.inlinePreviewImg}
               onLoad={() => setLoadedShotUrl(shotUrl)}
-              onError={() => setFailedShotUrl(shotUrl)}
+              onError={() => {
+                setFailedShotUrl(shotUrl);
+                if (!isSelfPost) requestMissingScreenshot(item.url);
+              }}
             />
           </button>
         )}
@@ -290,7 +325,10 @@ function NewsItemComponent({
             data-loaded={thumbLoaded || undefined}
             className={styles.compactThumbImg}
             onLoad={() => setLoadedShotUrl(shotUrl)}
-            onError={() => setFailedShotUrl(shotUrl)}
+            onError={() => {
+              setFailedShotUrl(shotUrl);
+              if (!isSelfPost) requestMissingScreenshot(item.url);
+            }}
           />
         </button>
       )}

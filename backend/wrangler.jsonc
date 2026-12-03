@@ -30,14 +30,14 @@
 		// AGENT_ALIVE_SEC: an agent that polled within this window owns the
 		// queue and the backstop stays completely out of the way. The agent
 		// polls every 5s when idle, so 90s tolerates a lot of jitter.
-		"AGENT_ALIVE_SEC": "90",
+		"AGENT_ALIVE_SEC": "45",
 		// No agent online: how long a job waits before the backstop takes it.
 		// Short, because nothing else is coming.
-		"BACKSTOP_DELAY_SEC": "60",
+		"BACKSTOP_DELAY_SEC": "30",
 		// Agent online but a job is still this stale: the agent is up and not
 		// draining (wedged, or failing every render). Step in rather than let
 		// the page rot.
-		"BACKSTOP_STUCK_SEC": "900"
+		"BACKSTOP_STUCK_SEC": "300"
 	},
 	"browser": {
 		"binding": "BROWSER"
