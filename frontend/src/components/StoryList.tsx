@@ -512,11 +512,21 @@ export default function StoryList({
         previewAnchorRef.current.dataset.tracking = "false";
         previewAnchorRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`;
       }
-      hoverStartedAtRef.current = performance.now();
+      const nextSource = item.shot ? (item.shot_source ?? "agent") : "derived";
+      if (
+        displayItem?.id === item.id &&
+        displayItem?.shot === item.shot &&
+        effectiveHoverStatus === "ready"
+      ) {
+        recordPreviewLoad(nextSource, 0);
+        hoverStartedAtRef.current = 0;
+      } else {
+        hoverStartedAtRef.current = performance.now();
+      }
       setDisplayItem(item);
       setPreviewOpen(true);
     },
-    [clearPreviewTimers, previewH, previewW, settings.hoverPreviews]
+    [clearPreviewTimers, displayItem?.id, displayItem?.shot, effectiveHoverStatus, previewH, previewW, settings.hoverPreviews]
   );
 
   const handleHoverMove = useCallback(
@@ -942,7 +952,9 @@ export default function StoryList({
                     onLoad={() => {
                       setHoverStatus("ready");
                       setLastReadyPath(hoverThumbnailPath);
-                      const src = displayItem?.shot_source ?? "derived";
+                      const src = displayItem?.shot
+                        ? (displayItem.shot_source ?? "agent")
+                        : "derived";
                       if (hoverStartedAtRef.current > 0) {
                         recordPreviewLoad(src, performance.now() - hoverStartedAtRef.current);
                         hoverStartedAtRef.current = 0;
@@ -957,7 +969,10 @@ export default function StoryList({
                     }}
                     onError={() => {
                       setHoverStatus("missing");
-                      recordPreviewError(displayItem?.shot_source ?? "derived");
+                      const src = displayItem?.shot
+                        ? (displayItem.shot_source ?? "agent")
+                        : "derived";
+                      recordPreviewError(src);
                       hoverStartedAtRef.current = 0;
                     }}
                     data-state={effectiveHoverStatus}

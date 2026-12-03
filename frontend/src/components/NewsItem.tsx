@@ -5,6 +5,26 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { Bookmark, Check, Triangle } from 'lucide-react';
 import { R2_BUCKET_URL, WORKER_API_URL } from '@/config';
+import { recordPreviewError, recordPreviewLoad } from '@/lib/rum';
+
+function resourceLoadMs(url: string): number | null {
+  if (typeof performance === 'undefined' || typeof performance.getEntriesByName !== 'function') {
+    return null;
+  }
+  let resolved = url;
+  try {
+    resolved = new URL(url, document.baseURI).href;
+  } catch {
+    // Keep original url if baseURI is unavailable.
+  }
+  const entries = performance.getEntriesByName(resolved, 'resource');
+  const last = entries[entries.length - 1] as PerformanceResourceTiming | undefined;
+  return last && Number.isFinite(last.duration) ? last.duration : null;
+}
+
+function isMobileViewport(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth < 1024;
+}
 
 const requestedMissingUrls = new Set<string>();
 const MAX_MISSING_REQUESTS_PER_SESSION = 15;
@@ -298,9 +318,20 @@ function NewsItemComponent({
               decoding="async"
               data-loaded={thumbLoaded || undefined}
               className={styles.inlinePreviewImg}
-              onLoad={() => setLoadedShotUrl(shotUrl)}
+              onLoad={(e) => {
+                setLoadedShotUrl(shotUrl);
+                if (isMobileViewport()) {
+                  const src = item.shot ? (item.shot_source ?? 'agent') : 'derived';
+                  const ms = resourceLoadMs(e.currentTarget.currentSrc || shotUrl);
+                  if (ms !== null) recordPreviewLoad(src, ms);
+                }
+              }}
               onError={() => {
                 setFailedShotUrl(shotUrl);
+                if (isMobileViewport()) {
+                  const src = item.shot ? (item.shot_source ?? 'agent') : 'derived';
+                  recordPreviewError(src);
+                }
                 if (!isSelfPost) requestMissingScreenshot(item.url);
               }}
             />
@@ -326,9 +357,20 @@ function NewsItemComponent({
             decoding="async"
             data-loaded={thumbLoaded || undefined}
             className={styles.compactThumbImg}
-            onLoad={() => setLoadedShotUrl(shotUrl)}
+            onLoad={(e) => {
+              setLoadedShotUrl(shotUrl);
+              if (isMobileViewport()) {
+                const src = item.shot ? (item.shot_source ?? 'agent') : 'derived';
+                const ms = resourceLoadMs(e.currentTarget.currentSrc || shotUrl);
+                if (ms !== null) recordPreviewLoad(src, ms);
+              }
+            }}
             onError={() => {
               setFailedShotUrl(shotUrl);
+              if (isMobileViewport()) {
+                const src = item.shot ? (item.shot_source ?? 'agent') : 'derived';
+                recordPreviewError(src);
+              }
               if (!isSelfPost) requestMissingScreenshot(item.url);
             }}
           />

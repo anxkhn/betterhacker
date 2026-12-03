@@ -694,18 +694,24 @@ export default {
                     : 0;
                 const updates: RumBucketUpdate[] = [];
                 let sessionAssigned = false;
+                let totalBatchCount = 0;
                 for (const [src, raw] of Object.entries(buckets)) {
                   if (!validSources.has(src as RumSource) || !Array.isArray(raw) || raw.length < 6) {
                     continue;
                   }
-                  const b0 = clamp(raw[0], 200);
-                  const b1 = clamp(raw[1], 200);
-                  const b2 = clamp(raw[2], 200);
-                  const b3 = clamp(raw[3], 200);
-                  const err = clamp(raw[4], 200);
-                  const sumMs = clamp(raw[5], 300_000);
-                  const count = b0 + b1 + b2 + b3 + err;
-                  if (count === 0 && !isNewSession) continue;
+                  const b0 = clamp(raw[0], 40);
+                  const b1 = clamp(raw[1], 40);
+                  const b2 = clamp(raw[2], 40);
+                  const b3 = clamp(raw[3], 40);
+                  const err = clamp(raw[4], 40);
+                  const loaded = b0 + b1 + b2 + b3;
+                  const count = loaded + err;
+                  if (count === 0 || totalBatchCount + count > 40) continue;
+                  totalBatchCount += count;
+                  const minMs = b1 * 32 + b2 * 150 + b3 * 400;
+                  const maxMs = b0 * 31 + b1 * 149 + b2 * 399 + b3 * 10_000;
+                  const rawSum = clamp(raw[5], maxMs);
+                  const sumMs = loaded > 0 ? Math.max(minMs, Math.min(maxMs, rawSum)) : 0;
                   updates.push({
                     viewport,
                     source: src as RumSource,
@@ -720,7 +726,11 @@ export default {
                   sessionAssigned = true;
                 }
                 if (updates.length > 0) {
-                  ctx.waitUntil(recordRumBatch(env.DB, utcDay(), updates).catch(() => undefined));
+                  ctx.waitUntil(
+                    recordRumBatch(env.DB, utcDay(), updates).catch((e) =>
+                      console.error(`rum_daily write failed: ${e instanceof Error ? e.message : String(e)}`)
+                    )
+                  );
                 }
               }
             } catch {
