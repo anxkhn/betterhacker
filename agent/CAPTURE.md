@@ -1,6 +1,6 @@
 # Public website captures
 
-The agent captures the actual website in an isolated ephemeral Playwright Chromium profile (`launchPersistentContext`). It keeps the site's URL, scripts, styles and layout. Output is a native 1280 by 720 WebP at quality 90 and device scale 1, captured at 125% native per-tab browser zoom. There is no HTML reconstruction or screenshot service.
+The agent captures the actual website in an isolated ephemeral Playwright Chromium profile (`launchPersistentContext`). It keeps the site's URL, scripts, styles and layout. Output is a native 1280 by 720 WebP at quality 90 and device scale 1, captured at 110% native per-tab browser zoom (`chrome.tabs.setZoom(tab.id, 1.1)`). There is no HTML reconstruction or screenshot service.
 
 ## Readiness and limits
 
@@ -8,7 +8,7 @@ Navigation waits for DOMContentLoaded, with a 12-second navigation budget. The A
 
 After the 1.2-second settle period, the renderer hides known consent overlays only when they are fixed, sticky or dialogs. Cookie-labeled dialogs and banners receive the same treatment. Article and main containers remain intact, including article IDs or classes containing `cookie` or `consent`. Cleanup changes visibility only. It does not click consent buttons or set consent cookies.
 
-One small scroll, at most 720 pixels, triggers nearby lazy content, then returns to the top. Above-fold images become eager and receive a shared two-second decode budget. Document fonts receive a 1.5-second readiness budget in parallel. Distant lazy images remain lazy. The screenshot stays viewport-only.
+One small instant scroll (`behavior: 'instant'`), at most 720 pixels, triggers nearby lazy content, then jumps straight back to the top and waits one animation frame so pages with CSS `scroll-behavior: smooth` always capture from `scrollY = 0`. Above-fold images become eager and receive a shared two-second decode budget. Document fonts receive a 1.5-second readiness budget in parallel. Distant lazy images remain lazy. The screenshot stays viewport-only.
 
 HTTP error responses, including 401, 403, 429 and server errors, cannot produce successful captures. A navigation timeout can continue only after a successful main-document response and meaningful document content. Blank documents fail. Strong challenge titles, or challenge markup paired with an anchored challenge heading on a short page, fail as bot walls. Articles mentioning CAPTCHA remain eligible. Dominant login forms and explicit subscription requirements fail as authentication walls. A normal sign-in navigation link does not reject an article.
 
@@ -16,7 +16,7 @@ These checks are conservative heuristics. Unknown challenge layouts can still re
 
 ## Browser and cache
 
-`BETTERHACKER_CHROMIUM_PATH` selects a locally installed full Chromium executable. `BETTERHACKER_CHROMIUM_CHANNEL` can select an installed channel instead. Chromium runs headless in a temporary profile directory per capture, loading two extensions: official uBlock Origin Lite (`.runtime/ubol/`, configured in complete filtering mode at level 3 with default plus all `annoyances` rulesets) and the local native-zoom extension (`zoom-extension/`, which applies 125% per-tab zoom via `chrome.tabs.setZoom`). Request routing also blocks hosts matching the 1Hosts Xtra list (`.runtime/1hosts-xtra.txt`). Run `scripts/install-blocker.sh` to install the uBOL extension and 1Hosts Xtra list into `.runtime/`.
+`BETTERHACKER_CHROMIUM_PATH` selects a locally installed full Chromium executable. `BETTERHACKER_CHROMIUM_CHANNEL` can select an installed channel instead. Chromium runs headless in a temporary profile directory per capture, loading two extensions: official uBlock Origin Lite (`.runtime/ubol/`, configured in complete filtering mode at level 3 with default plus all `annoyances` rulesets) and the local native-zoom extension (`zoom-extension/`, which applies 110% per-tab zoom via `chrome.tabs.setZoom`). Request routing also blocks hosts matching the 1Hosts Xtra list (`.runtime/1hosts-xtra.txt`). Run `scripts/install-blocker.sh` to install the uBOL extension and 1Hosts Xtra list into `.runtime/`.
 
 Successful cache metadata includes `renderer_version: 4`. Older captures become eligible for one quality refresh even within the normal daily freshness window. Existing retry backoff still applies. Failed attempts preserve the last good image and its capture time and renderer version. Failure metadata includes a machine-readable `code`, such as `http_error`, `bot_wall`, `auth_required`, `empty_document` or `timeout`, alongside the error message. A failed refresh never replaces a good image with an error wall.
 
@@ -29,7 +29,7 @@ npm run typecheck
 BETTERHACKER_CHROMIUM_PATH=/path/to/chrome-linux64/chrome node --experimental-strip-types --test src/render.test.ts src/public-proxy.test.ts src/blocker.test.ts
 ```
 
-Capture fixtures use a supervised loopback HTTP server with `publicOnly: false`. They do not contact external sites. They verify consent/article preservation, delayed font and image readiness, native WebP dimensions, HTTP errors, CAPTCHA/login/subscription rejection, and meaningful versus blank navigation timeouts. The four proxy tests separately verify the public-network boundary. `src/blocker.test.ts` verifies 1Hosts domain-boundary matching, installed 1Hosts Xtra filtering, uBOL complete-mode and annoyances rulesets, 125% native zoom, and isolated capture profiles. The delayed font fixture uses a local DejaVu font when available.
+Capture fixtures use a supervised loopback HTTP server with `publicOnly: false`. They do not contact external sites. They verify consent/article preservation, delayed font and image readiness, native WebP dimensions, HTTP errors, CAPTCHA/login/subscription rejection, and meaningful versus blank navigation timeouts. The four proxy tests separately verify the public-network boundary. `src/blocker.test.ts` verifies 1Hosts domain-boundary matching, installed 1Hosts Xtra filtering, uBOL complete-mode and annoyances rulesets, 110% native zoom, and isolated capture profiles. The delayed font fixture uses a local DejaVu font when available.
 
 ## Upstream research
 
