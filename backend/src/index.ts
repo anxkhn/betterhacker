@@ -555,6 +555,8 @@ async function republish(env: Env): Promise<void> {
 const LEASE_SEC = 120;
 const MAX_CLAIM = 12;
 
+const LEGACY_WORKERS_HOST = 'betterhacker-screenshot-worker.anaskhaaan-28.workers.dev';
+
 export default {
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
     // Awaited rather than passed to ctx.waitUntil(): waitUntil lets the cron
@@ -566,14 +568,28 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     try {
       const url = new URL(request.url);
-      if (url.hostname.endsWith('.workers.dev')) {
-        const dest = `https://api.anaskhan.me/betterhacker${url.pathname}${url.search}`;
-        return Response.redirect(dest, 301);
+      let normalizedPathname = url.pathname.replace(/\/{2,}/g, '/');
+
+      if (url.hostname === LEGACY_WORKERS_HOST) {
+        const alreadyPrefixed =
+          normalizedPathname === '/betterhacker' || normalizedPathname.startsWith('/betterhacker/');
+        const targetPath = alreadyPrefixed
+          ? normalizedPathname
+          : `/betterhacker${normalizedPathname === '/' ? '/' : normalizedPathname}`;
+        const method = request.method.toUpperCase();
+        // 301-redirect unauthenticated GET/HEAD requests to the canonical custom domain.
+        // Serve OPTIONS (CORS preflight), POSTs, and authenticated calls in-process so
+        // old cached tabs and legacy agents do not drop bodies or Authorization headers.
+        if ((method === 'GET' || method === 'HEAD') && !request.headers.has('authorization')) {
+          return Response.redirect(`https://api.anaskhan.me${targetPath}${url.search}`, 301);
+        }
+        normalizedPathname = targetPath;
       }
-      if (url.pathname !== '/betterhacker' && !url.pathname.startsWith('/betterhacker/')) {
+
+      if (normalizedPathname !== '/betterhacker' && !normalizedPathname.startsWith('/betterhacker/')) {
         return new Response('not found', { status: 404, headers: SEC_HEADERS });
       }
-      const path = url.pathname.replace(/^\/betterhacker(?=\/|$)/, '') || '/';
+      const path = normalizedPathname.replace(/^\/betterhacker(?=\/|$)/, '') || '/';
 
       /* ---- public view counter & on-demand screenshot request ---- */
 

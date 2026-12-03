@@ -1,7 +1,8 @@
 export const R2_BUCKET_URL = process.env.NEXT_PUBLIC_PREVIEW_URL ?? 'https://cdn.anaskhan.me/betterhacker';
 export const R2_STORIES_JSON_URL = process.env.NEXT_PUBLIC_STORIES_URL ?? `${R2_BUCKET_URL}/stories.json`;
-export const WORKER_API_URL =
-  process.env.NEXT_PUBLIC_WORKER_URL ?? 'https://api.anaskhan.me/betterhacker';
+export const WORKER_API_URL = (
+  process.env.NEXT_PUBLIC_WORKER_URL ?? 'https://api.anaskhan.me/betterhacker'
+).replace(/\/+$/, '');
 
 export function feedJsonUrl(feed: string): string {
   if (feed === 'top') return R2_STORIES_JSON_URL;
