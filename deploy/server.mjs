@@ -93,7 +93,7 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: https://*.clarity.ms https://www.clarity.ms https://c.bing.com https://*.bing.com",
   "font-src 'self'",
-  "connect-src 'self' https://hacker-news.firebaseio.com https://hn.algolia.com https://*.clarity.ms https://www.clarity.ms https://c.bing.com https://*.bing.com",
+  "connect-src 'self' https://hacker-news.firebaseio.com https://hn.algolia.com https://betterhacker-screenshot-worker.anaskhaaan-28.workers.dev https://*.clarity.ms https://www.clarity.ms https://c.bing.com https://*.bing.com",
   "manifest-src 'self'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
 ].join('; ');
 
