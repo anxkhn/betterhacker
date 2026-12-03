@@ -240,56 +240,100 @@ interface PreflightResult {
   html?: string;
 }
 
+function isSafePublicUrl(raw: string): URL | null {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+  if (u.username || u.password) return null;
+  if (u.port && u.port !== '80' && u.port !== '443') return null;
+  const host = u.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^\d+\.\d+\.\d+\.\d+$/.test(host) ||
+    host.startsWith('[')
+  ) {
+    return null;
+  }
+  return u;
+}
+
 /**
  * Free Worker fetch() preflight to detect PDFs, WAF/bot walls, auth walls, and
  * 403/429/503 responses before spending any metered Browser Run milliseconds.
+ * Follows at most 5 redirects manually, validating each hop, and only reads
+ * HTML body bytes (capped at 256 KB) when a fallback card needs OG metadata.
  */
 async function preflight(url: string): Promise<PreflightResult | null> {
   try {
-    const res = await fetch(url, {
-      redirect: 'follow',
-      signal: AbortSignal.timeout(4_000),
-      headers: {
-        'User-Agent': CHROME_UA,
-        'Accept-Language': 'en-US,en;q=0.9',
-        Accept: 'text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8',
-      },
-    });
-    const headers: Record<string, string> = {};
-    res.headers.forEach((v, k) => {
-      headers[k.toLowerCase()] = v;
-    });
-    const contentType = headers['content-type'] ?? '';
-    let html: string | undefined;
-    if ((contentType.includes('text/html') || FALLBACK_HTTP_STATUSES.has(res.status)) && res.body) {
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let text = '';
-      let bytes = 0;
-      const maxBytes = 262_144;
-      try {
-        while (bytes < maxBytes) {
-          const { done, value } = await reader.read();
-          if (done || !value) break;
-          const slice = bytes + value.byteLength > maxBytes ? value.subarray(0, maxBytes - bytes) : value;
-          bytes += slice.byteLength;
-          text += decoder.decode(slice, { stream: true });
-        }
-        text += decoder.decode();
-      } finally {
-        await reader.cancel().catch(() => undefined);
+    let current = url;
+    const deadline = AbortSignal.timeout(4_000);
+    for (let hop = 0; hop <= 5; hop++) {
+      const parsed = isSafePublicUrl(current);
+      if (!parsed) return null;
+      const res = await fetch(parsed.href, {
+        redirect: 'manual',
+        signal: deadline,
+        headers: {
+          'User-Agent': CHROME_UA,
+          'Accept-Language': 'en-US,en;q=0.9',
+          Accept: 'text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8',
+        },
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        await res.body?.cancel().catch(() => undefined);
+        if (!location || hop === 5) return null;
+        current = new URL(location, parsed).href;
+        continue;
       }
-      html = text;
-    } else {
-      await res.body?.cancel().catch(() => undefined);
+      const headers: Record<string, string> = {};
+      res.headers.forEach((v, k) => {
+        headers[k.toLowerCase()] = v;
+      });
+      const contentType = headers['content-type'] ?? '';
+      const finalUrl = res.url || parsed.href;
+      const needsBody =
+        Boolean(detectResponseBlocker(res.status, headers, finalUrl)) ||
+        FALLBACK_HTTP_STATUSES.has(res.status);
+      let html: string | undefined;
+      if (needsBody && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let text = '';
+        let bytes = 0;
+        const maxBytes = 262_144;
+        try {
+          while (bytes < maxBytes) {
+            const { done, value } = await reader.read();
+            if (done || !value) break;
+            const slice =
+              bytes + value.byteLength > maxBytes ? value.subarray(0, maxBytes - bytes) : value;
+            bytes += slice.byteLength;
+            text += decoder.decode(slice, { stream: true });
+          }
+          text += decoder.decode();
+        } finally {
+          await reader.cancel().catch(() => undefined);
+        }
+        html = text;
+      } else {
+        await res.body?.cancel().catch(() => undefined);
+      }
+      return {
+        status: res.status,
+        headers,
+        finalUrl,
+        contentType,
+        html,
+      };
     }
-    return {
-      status: res.status,
-      headers,
-      finalUrl: res.url || url,
-      contentType,
-      html,
-    };
+    return null;
   } catch {
     return null;
   }

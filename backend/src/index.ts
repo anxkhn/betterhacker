@@ -34,10 +34,17 @@ import {
 } from './store';
 import type { StoryHint } from '../../agent/src/fallback-card';
 
+export interface RateLimitBinding {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
 export interface Env {
   BROWSER: BrowserRunBinding;
   SCREENSHOTS: R2Bucket;
   DB: D1Database;
+  RL_REQUEST?: RateLimitBinding;
+  RL_VIEWS?: RateLimitBinding;
+  RL_READ?: RateLimitBinding;
 
   /** Shared secret for the local agent. Set with `wrangler secret put AGENT_TOKEN`. */
   AGENT_TOKEN?: string;
@@ -118,6 +125,14 @@ const FEED_HTTP_METADATA = {
   contentType: 'application/json',
   cacheControl: 'public, max-age=60',
 };
+const SHOT_HTTP_METADATA = {
+  contentType: 'image/webp',
+  cacheControl: 'public, max-age=300, s-maxage=3600',
+};
+const SEC_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Cache-Control': 'no-store',
+};
 const ALLOWED_ORIGINS = new Set([
   'https://labs.anaskhan.me',
   'https://anaskhan.me',
@@ -125,6 +140,50 @@ const ALLOWED_ORIGINS = new Set([
   'http://localhost:3000',
   'http://127.0.0.1:3000',
 ]);
+
+async function clientKey(request: Request, scope: string): Promise<string> {
+  const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`${scope}:${ip}`)
+  );
+  return [...new Uint8Array(digest).slice(0, 12)]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function readCapped(request: Request, maxBytes: number): Promise<string | null> {
+  const cl = request.headers.get('Content-Length');
+  if (cl !== null && (!/^\d+$/.test(cl) || Number(cl) > maxBytes)) return null;
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (chunks.length === 0) return '';
+  if (chunks.length === 1) return new TextDecoder().decode(chunks[0]);
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
 const VIEW_PATH_ALLOWLIST = new Set([
   '/',
   '/new',
@@ -349,10 +408,7 @@ export async function runOnce(env: Env): Promise<RunReport> {
         const hint = storyHintFromJob(job.url, job.storyPayload);
         const result = await capture(env.BROWSER, job.url, DEFAULT_CAPTURE, lastChance, hint);
         await env.SCREENSHOTS.put(r2ObjectKey(r2KeyFor(job.urlKey)), result.body, {
-          httpMetadata: {
-            contentType: 'image/webp',
-            cacheControl: 'public, max-age=2592000, immutable',
-          },
+          httpMetadata: SHOT_HTTP_METADATA,
         });
         await markOk(env.DB, job.urlKey, result.body.byteLength, 'backstop', job.url);
         remaining -= result.browserMs;
@@ -449,8 +505,15 @@ async function publishFeed(
     if (!row) continue;
     try {
       const story = JSON.parse(row.payload) as FrontendStory;
-      const done = row.url_key && shots.get(row.url_key)?.status === 'ok';
-      out.push(refreshTimeAgo({ ...story, shot: done ? r2KeyFor(row.url_key!) : null }));
+      const shotRow = row.url_key ? shots.get(row.url_key) : undefined;
+      const done = shotRow?.status === 'ok';
+      const version = shotRow?.captured_at ? `?v=${shotRow.captured_at}` : '';
+      out.push(
+        refreshTimeAgo({
+          ...story,
+          shot: done ? `${r2KeyFor(row.url_key!)}${version}` : null,
+        })
+      );
     } catch {
       /* malformed payload, skip */
     }
@@ -495,249 +558,310 @@ export default {
   },
 
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const url = new URL(request.url);
-    const path = url.pathname;
+    try {
+      const url = new URL(request.url);
+      const path = url.pathname;
 
-    /* ---- public view counter & on-demand screenshot request ---- */
+      /* ---- public view counter & on-demand screenshot request ---- */
 
-    if (path === '/views') {
-      const cors = corsHeaders(request);
-      if (request.method === 'OPTIONS') {
-        return new Response(null, { status: 204, headers: cors });
-      }
-      if (request.method === 'POST') {
-        const origin = request.headers.get('Origin') ?? '';
-        const ua = request.headers.get('User-Agent') ?? '';
-        const secFetchSite = request.headers.get('Sec-Fetch-Site');
-        const cfBot = (request as Request & { cf?: { botManagement?: { verifiedBot?: boolean } } }).cf
-          ?.botManagement?.verifiedBot;
-        if (!ALLOWED_ORIGINS.has(origin) || !secFetchSite || cfBot || BOT_UA_RE.test(ua)) {
+      if (path === '/views') {
+        const cors = corsHeaders(request);
+        if (request.method === 'OPTIONS') {
           return new Response(null, { status: 204, headers: cors });
         }
-        try {
-          const text = await request.text();
-          const parsed = JSON.parse(text) as { p?: unknown };
-          const rawPath = typeof parsed.p === 'string' ? parsed.p.replace(/\/+$/, '') || '/' : '';
-          if (VIEW_PATH_ALLOWLIST.has(rawPath)) {
-            ctx.waitUntil(recordView(env.DB, utcDay(), rawPath).catch(() => undefined));
+        if (request.method === 'POST') {
+          const origin = request.headers.get('Origin') ?? '';
+          const ua = request.headers.get('User-Agent') ?? '';
+          const secFetchSite = request.headers.get('Sec-Fetch-Site');
+          const cfBot = (request as Request & { cf?: { botManagement?: { verifiedBot?: boolean } } }).cf
+            ?.botManagement?.verifiedBot;
+          if (!ALLOWED_ORIGINS.has(origin) || !secFetchSite || cfBot || BOT_UA_RE.test(ua)) {
+            return new Response(null, { status: 204, headers: { ...cors, ...SEC_HEADERS } });
           }
-        } catch {
-          // Ignore malformed payloads quietly.
+          if (env.RL_VIEWS) {
+            const { success } = await env.RL_VIEWS.limit({ key: await clientKey(request, 'views') });
+            if (!success) {
+              return new Response(null, { status: 204, headers: { ...cors, ...SEC_HEADERS } });
+            }
+          }
+          const text = await readCapped(request, 256);
+          if (text !== null) {
+            try {
+              const parsed = JSON.parse(text) as { p?: unknown };
+              const rawPath =
+                typeof parsed.p === 'string' ? parsed.p.replace(/\/+$/, '') || '/' : '';
+              if (VIEW_PATH_ALLOWLIST.has(rawPath)) {
+                ctx.waitUntil(recordView(env.DB, utcDay(), rawPath).catch(() => undefined));
+              }
+            } catch {
+              // Ignore malformed payloads quietly.
+            }
+          }
+          return new Response(null, { status: 204, headers: { ...cors, ...SEC_HEADERS } });
         }
-        return new Response(null, { status: 204, headers: cors });
-      }
-      if (request.method === 'GET') {
-        const cache = caches.default;
-        const cacheKey = new Request(`${url.origin}/views`, { method: 'GET' });
-        const cached = await cache.match(cacheKey);
-        if (cached) {
-          const headers = new Headers(cached.headers);
-          for (const [k, v] of Object.entries(cors)) headers.set(k, v);
-          return new Response(cached.body, { status: cached.status, headers });
+        if (request.method === 'GET') {
+          const cache = caches.default;
+          const cacheKey = new Request(`${url.origin}/views`, { method: 'GET' });
+          const cached = await cache.match(cacheKey);
+          if (cached) {
+            const headers = new Headers(cached.headers);
+            for (const [k, v] of Object.entries(cors)) headers.set(k, v);
+            headers.set('X-Content-Type-Options', 'nosniff');
+            return new Response(cached.body, { status: cached.status, headers });
+          }
+          if (env.RL_READ) {
+            const { success } = await env.RL_READ.limit({ key: await clientKey(request, 'read') });
+            if (!success) {
+              return new Response(null, {
+                status: 429,
+                headers: { ...cors, ...SEC_HEADERS, 'Retry-After': '60' },
+              });
+            }
+          }
+          const counts = await getViews(env.DB, utcDay());
+          const payload = JSON.stringify(counts);
+          const cacheable = new Response(payload, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'public, max-age=300, s-maxage=300',
+              'X-Content-Type-Options': 'nosniff',
+            },
+          });
+          ctx.waitUntil(cache.put(cacheKey, cacheable.clone()));
+          return new Response(payload, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'public, max-age=300, s-maxage=300',
+              'X-Content-Type-Options': 'nosniff',
+              ...cors,
+            },
+          });
         }
-        const counts = await getViews(env.DB, utcDay());
-        const payload = JSON.stringify(counts);
-        const cacheable = new Response(payload, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json',
-            'Cache-Control': 'public, max-age=300, s-maxage=300',
-          },
-        });
-        ctx.waitUntil(cache.put(cacheKey, cacheable.clone()));
-        return new Response(payload, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json',
-            'Cache-Control': 'public, max-age=300, s-maxage=300',
-            ...cors,
-          },
-        });
+        return new Response('method not allowed', { status: 405, headers: { ...cors, ...SEC_HEADERS } });
       }
-      return new Response('method not allowed', { status: 405, headers: cors });
-    }
 
-    if (path === '/jobs/request') {
-      const cors = corsHeaders(request);
-      if (request.method === 'OPTIONS') {
-        return new Response(null, { status: 204, headers: cors });
-      }
-      if (request.method === 'POST') {
-        const origin = request.headers.get('Origin') ?? '';
-        const ua = request.headers.get('User-Agent') ?? '';
-        if (!ALLOWED_ORIGINS.has(origin) || BOT_UA_RE.test(ua)) {
+      if (path === '/jobs/request') {
+        const cors = corsHeaders(request);
+        if (request.method === 'OPTIONS') {
           return new Response(null, { status: 204, headers: cors });
         }
-        try {
-          const text = await request.text();
-          const parsed = JSON.parse(text) as { url?: unknown };
-          const rawUrl = typeof parsed.url === 'string' ? parsed.url : '';
-          const normalized = normalizeUrl(rawUrl);
-          if (!normalized) {
-            return Response.json({ ok: false, error: 'invalid url' }, { status: 400, headers: cors });
+        if (request.method === 'POST') {
+          const origin = request.headers.get('Origin') ?? '';
+          const ua = request.headers.get('User-Agent') ?? '';
+          const secFetchSite = request.headers.get('Sec-Fetch-Site');
+          if (!ALLOWED_ORIGINS.has(origin) || !secFetchSite || BOT_UA_RE.test(ua)) {
+            return new Response(null, { status: 204, headers: { ...cors, ...SEC_HEADERS } });
           }
-          const key = await urlKey(normalized);
-          const state = await enqueuePriority(env.DB, key, normalized);
-          return Response.json({ ok: true, key, state }, { status: 202, headers: cors });
-        } catch {
-          return Response.json({ ok: false, error: 'invalid payload' }, { status: 400, headers: cors });
-        }
-      }
-      return new Response('method not allowed', { status: 405, headers: cors });
-    }
-
-    /* ---- agent job queue (authenticated) ---- */
-
-    if (path.startsWith('/jobs/')) {
-      if (!authorized(request, env)) {
-        return new Response('unauthorized', { status: 401 });
-      }
-
-      if (path === '/jobs/claim' && request.method === 'POST') {
-        const body = (await request.json().catch(() => ({}))) as {
-          agent?: string;
-          max?: number;
-        };
-        const agent = (body.agent ?? 'unknown').slice(0, 64);
-        const max = Math.min(Math.max(1, body.max ?? 4), MAX_CLAIM);
-        const jobs = await claimJobs(env.DB, agent, max, LEASE_SEC);
-        // Stamped even on an empty queue: an idle poll keeps the backstop down.
-        await touchAgent(env.DB, agent, jobs.length);
-        return Response.json({ jobs, leaseSeconds: LEASE_SEC });
-      }
-
-      // Body is the raw image; going straight to R2 keeps Worker CPU near zero.
-      if (path === '/jobs/complete' && request.method === 'POST') {
-        const key = url.searchParams.get('key');
-        if (!key || !URL_KEY_RE.test(key)) {
-          return new Response('invalid key', { status: 400 });
-        }
-        const contentLength = Number(request.headers.get('Content-Length'));
-        if (Number.isFinite(contentLength) && contentLength > MAX_SHOT_BYTES) {
-          return new Response('payload too large', { status: 413 });
-        }
-        const body = await request.arrayBuffer();
-        if (body.byteLength === 0) return new Response('empty body', { status: 400 });
-        if (body.byteLength > MAX_SHOT_BYTES) {
-          return new Response('payload too large', { status: 413 });
-        }
-        if (!isWebP(body)) {
-          return new Response('invalid webp', { status: 400 });
-        }
-
-        const rawUrl = url.searchParams.get('url');
-        const normalizedUrl = rawUrl !== null ? normalizeUrl(rawUrl) : null;
-        if (rawUrl !== null) {
-          if (!normalizedUrl) {
-            return new Response('invalid url', { status: 400 });
+          if (env.RL_REQUEST) {
+            const { success } = await env.RL_REQUEST.limit({
+              key: await clientKey(request, 'req'),
+            });
+            if (!success) {
+              return new Response(null, {
+                status: 429,
+                headers: { ...cors, ...SEC_HEADERS, 'Retry-After': '60' },
+              });
+            }
           }
-          const expectedKey = await urlKey(normalizedUrl);
-          if (expectedKey !== key) {
-            return new Response('key does not match url', { status: 400 });
+          const text = await readCapped(request, 4096);
+          if (text === null) {
+            return new Response('payload too large', {
+              status: 413,
+              headers: { ...cors, ...SEC_HEADERS },
+            });
+          }
+          try {
+            const parsed = JSON.parse(text) as { url?: unknown };
+            const rawUrl = typeof parsed.url === 'string' ? parsed.url : '';
+            if (!rawUrl || rawUrl.length > 2048) {
+              return Response.json(
+                { ok: false },
+                { status: 400, headers: { ...cors, ...SEC_HEADERS } }
+              );
+            }
+            const normalized = normalizeUrl(rawUrl);
+            if (!normalized) {
+              return Response.json(
+                { ok: false },
+                { status: 400, headers: { ...cors, ...SEC_HEADERS } }
+              );
+            }
+            const key = await urlKey(normalized);
+            await enqueuePriority(env.DB, key, normalized);
+            return new Response(null, { status: 202, headers: { ...cors, ...SEC_HEADERS } });
+          } catch {
+            return Response.json(
+              { ok: false },
+              { status: 400, headers: { ...cors, ...SEC_HEADERS } }
+            );
           }
         }
-        const skipRepublish = url.searchParams.get('skipRepublish') === '1';
+        return new Response('method not allowed', { status: 405, headers: { ...cors, ...SEC_HEADERS } });
+      }
 
-        await env.SCREENSHOTS.put(r2ObjectKey(r2KeyFor(key)), body, {
-          httpMetadata: {
-            contentType: 'image/webp',
-            cacheControl: 'public, max-age=2592000, immutable',
+      /* ---- agent job queue (authenticated) ---- */
+
+      if (path.startsWith('/jobs/')) {
+        if (!authorized(request, env)) {
+          return new Response('unauthorized', { status: 401, headers: SEC_HEADERS });
+        }
+
+        if (path === '/jobs/claim' && request.method === 'POST') {
+          const text = await readCapped(request, 8192);
+          if (text === null) return new Response('payload too large', { status: 413, headers: SEC_HEADERS });
+          const body = (text ? JSON.parse(text) : {}) as { agent?: unknown; max?: unknown };
+          const agent = typeof body.agent === 'string' && body.agent ? body.agent.slice(0, 64) : 'unknown';
+          const rawMax = typeof body.max === 'number' && Number.isInteger(body.max) ? body.max : 4;
+          const max = Math.min(Math.max(1, rawMax), MAX_CLAIM);
+          const jobs = await claimJobs(env.DB, agent, max, LEASE_SEC);
+          // Stamped even on an empty queue: an idle poll keeps the backstop down.
+          await touchAgent(env.DB, agent, jobs.length);
+          return Response.json({ jobs, leaseSeconds: LEASE_SEC }, { headers: SEC_HEADERS });
+        }
+
+        // Body is the raw image; going straight to R2 keeps Worker CPU near zero.
+        if (path === '/jobs/complete' && request.method === 'POST') {
+          const key = url.searchParams.get('key');
+          if (!key || !URL_KEY_RE.test(key)) {
+            return new Response('invalid key', { status: 400, headers: SEC_HEADERS });
+          }
+          const clHeader = request.headers.get('Content-Length');
+          if (clHeader !== null && (!/^\d+$/.test(clHeader) || Number(clHeader) > MAX_SHOT_BYTES)) {
+            return new Response('payload too large', { status: 413, headers: SEC_HEADERS });
+          }
+          const body = await request.arrayBuffer();
+          if (body.byteLength === 0) return new Response('empty body', { status: 400, headers: SEC_HEADERS });
+          if (body.byteLength > MAX_SHOT_BYTES) {
+            return new Response('payload too large', { status: 413, headers: SEC_HEADERS });
+          }
+          if (!isWebP(body)) {
+            return new Response('invalid webp', { status: 400, headers: SEC_HEADERS });
+          }
+
+          const rawUrl = url.searchParams.get('url');
+          const normalizedUrl = rawUrl !== null ? normalizeUrl(rawUrl) : null;
+          if (rawUrl !== null) {
+            if (!normalizedUrl) {
+              return new Response('invalid url', { status: 400, headers: SEC_HEADERS });
+            }
+            const expectedKey = await urlKey(normalizedUrl);
+            if (expectedKey !== key) {
+              return new Response('key does not match url', { status: 400, headers: SEC_HEADERS });
+            }
+          }
+          const skipRepublish = url.searchParams.get('skipRepublish') === '1';
+
+          await env.SCREENSHOTS.put(r2ObjectKey(r2KeyFor(key)), body, {
+            httpMetadata: SHOT_HTTP_METADATA,
+          });
+          await markOk(env.DB, key, body.byteLength, 'agent', normalizedUrl ?? undefined);
+          await addBudget(env.DB, utcDay(), 0, 0, 1);
+
+          // Out of band so the agent is not blocked on it.
+          if (!skipRepublish) {
+            ctx.waitUntil(republish(env).catch(() => undefined));
+          }
+          return Response.json({ ok: true, bytes: body.byteLength }, { headers: SEC_HEADERS });
+        }
+
+        if (path === '/jobs/publish-feeds' && request.method === 'POST') {
+          const text = await readCapped(request, 8192);
+          if (text === null) return new Response('payload too large', { status: 413, headers: SEC_HEADERS });
+          const body = (text ? JSON.parse(text) : {}) as { feed?: HNFeedType };
+          const allowedFeeds: HNFeedType[] = ['top', 'new', 'best', 'ask', 'show', 'jobs'];
+          const feed: HNFeedType =
+            body.feed && allowedFeeds.includes(body.feed) ? body.feed : 'top';
+          const cfg = tuning(env);
+          const depth = feed === 'top' ? cfg.storyDepth : SECONDARY_FEED_DEPTH;
+          const ids = await getFeedStoryIds(feed, depth);
+          const known = await getKnownStories(env.DB, ids);
+          if (known.size === 0) {
+            return Response.json({ ok: true, feed, count: 0, skipped: true }, { headers: SEC_HEADERS });
+          }
+          await publishFeed(env, feed, ids);
+          return Response.json({ ok: true, feed, count: known.size }, { headers: SEC_HEADERS });
+        }
+
+        if (path === '/jobs/fail' && request.method === 'POST') {
+          const text = await readCapped(request, 8192);
+          if (text === null) return new Response('payload too large', { status: 413, headers: SEC_HEADERS });
+          const body = (text ? JSON.parse(text) : {}) as { key?: unknown; error?: unknown };
+          if (typeof body.key !== 'string' || !URL_KEY_RE.test(body.key)) {
+            return new Response('invalid key', { status: 400, headers: SEC_HEADERS });
+          }
+          const errMsg = typeof body.error === 'string' && body.error ? body.error : 'agent reported failure';
+          const cfg = tuning(env);
+          const status = await markFailed(env.DB, body.key, errMsg, cfg.maxAttempts);
+          return Response.json({ ok: true, status }, { headers: SEC_HEADERS });
+        }
+
+        return new Response('not found', { status: 404, headers: SEC_HEADERS });
+      }
+
+      /* ---- public & admin ---- */
+
+      if (path === '/trigger' && request.method === 'POST') {
+        if (!authorized(request, env)) return new Response('unauthorized', { status: 401, headers: SEC_HEADERS });
+        return Response.json(await runOnce(env), { headers: SEC_HEADERS });
+      }
+
+      if (path === '/status') {
+        const day = utcDay();
+        if (!authorized(request, env)) {
+          if (env.RL_READ) {
+            const { success } = await env.RL_READ.limit({ key: await clientKey(request, 'status') });
+            if (!success) {
+              return new Response(null, { status: 429, headers: { ...SEC_HEADERS, 'Retry-After': '60' } });
+            }
+          }
+          return Response.json(
+            { ok: true, day },
+            {
+              headers: {
+                'Cache-Control': 'public, max-age=30, s-maxage=30',
+                'X-Content-Type-Options': 'nosniff',
+              },
+            }
+          );
+        }
+        const [spent, stats, presence] = await Promise.all([
+          getBudget(env.DB, day),
+          queueStats(env.DB),
+          lastAgentSeen(env.DB),
+        ]);
+        const cfg = tuning(env);
+        const online = presence.ageSec !== null && presence.ageSec <= cfg.agentAliveSec;
+        return Response.json(
+          {
+            day,
+            plan: env.PLAN ?? 'free',
+            agent: {
+              online,
+              id: presence.agentId,
+              lastSeenSecAgo: presence.ageSec,
+              renderer: online ? 'local agent' : 'cloudflare backstop',
+            },
+            queue: stats,
+            backstop: {
+              browserMsUsed: spent.browserMs,
+              browserMsLimit: cfg.dailyBrowserMs,
+              shots: spent.shots,
+            },
+            agentShots: spent.agentShots,
           },
-        });
-        await markOk(env.DB, key, body.byteLength, 'agent', normalizedUrl ?? undefined);
-        await addBudget(env.DB, utcDay(), 0, 0, 1);
-
-        // Out of band so the agent is not blocked on it.
-        if (!skipRepublish) {
-          ctx.waitUntil(republish(env).catch(() => undefined));
-        }
-        return Response.json({ ok: true, bytes: body.byteLength });
-      }
-
-      if (path === '/jobs/publish-feeds' && request.method === 'POST') {
-        const body = (await request.json().catch(() => ({}))) as { feed?: HNFeedType };
-        const allowedFeeds: HNFeedType[] = ['top', 'new', 'best', 'ask', 'show', 'jobs'];
-        const feed: HNFeedType =
-          body.feed && allowedFeeds.includes(body.feed) ? body.feed : 'top';
-        const cfg = tuning(env);
-        const depth = feed === 'top' ? cfg.storyDepth : SECONDARY_FEED_DEPTH;
-        const ids = await getFeedStoryIds(feed, depth);
-        const known = await getKnownStories(env.DB, ids);
-        if (known.size === 0) {
-          return Response.json({ ok: true, feed, count: 0, skipped: true });
-        }
-        await publishFeed(env, feed, ids);
-        return Response.json({ ok: true, feed, count: known.size });
-      }
-
-      if (path === '/jobs/fail' && request.method === 'POST') {
-        const body = (await request.json().catch(() => ({}))) as {
-          key?: string;
-          error?: string;
-        };
-        if (!body.key || !URL_KEY_RE.test(body.key)) {
-          return new Response('invalid key', { status: 400 });
-        }
-        const cfg = tuning(env);
-        const status = await markFailed(
-          env.DB,
-          body.key,
-          body.error ?? 'agent reported failure',
-          cfg.maxAttempts
+          { headers: SEC_HEADERS }
         );
-        return Response.json({ ok: true, status });
       }
 
-      return new Response('not found', { status: 404 });
+      if (path === '/health') return new Response('OK', { headers: SEC_HEADERS });
+
+      return new Response('not found', { status: 404, headers: SEC_HEADERS });
+    } catch (err) {
+      console.error(`fetch error: ${err instanceof Error ? err.message : String(err)}`);
+      return new Response('error', { status: 500, headers: SEC_HEADERS });
     }
-
-    /* ---- public ---- */
-
-    if (path === '/trigger' && request.method === 'POST') {
-      if (!authorized(request, env)) return new Response('unauthorized', { status: 401 });
-      return Response.json(await runOnce(env));
-    }
-
-    if (path === '/status') {
-      const day = utcDay();
-      const [spent, stats, presence] = await Promise.all([
-        getBudget(env.DB, day),
-        queueStats(env.DB),
-        lastAgentSeen(env.DB),
-      ]);
-      const cfg = tuning(env);
-      const online = presence.ageSec !== null && presence.ageSec <= cfg.agentAliveSec;
-      return Response.json({
-        day,
-        plan: env.PLAN ?? 'free',
-        agent: {
-          online,
-          id: presence.agentId,
-          lastSeenSecAgo: presence.ageSec,
-          renderer: online ? 'local agent' : 'cloudflare backstop',
-        },
-        queue: stats,
-        backstop: {
-          browserMsUsed: spent.browserMs,
-          browserMsLimit: cfg.dailyBrowserMs,
-          shots: spent.shots,
-        },
-        agentShots: spent.agentShots,
-      });
-    }
-
-    if (path === '/health') return new Response('OK');
-
-    return new Response(
-      'BetterHacker Screenshot Worker\n\n' +
-        'GET  /status        - queue depth and daily backstop budget\n' +
-        'GET  /health        - health check\n' +
-        'POST /trigger       - run one tick now (auth)\n' +
-        'POST /jobs/claim    - lease jobs (auth)\n' +
-        'POST /jobs/complete - upload a capture (auth)\n' +
-        'POST /jobs/fail     - report a failure (auth)\n',
-      { headers: { 'Content-Type': 'text/plain' } }
-    );
   },
 } satisfies ExportedHandler<Env>;
 

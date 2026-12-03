@@ -49,11 +49,23 @@ interface RulesetDetail {
   css: { generic: number; specific: number };
 }
 
+let selectedRulesetsPromise: Promise<RulesetDetail[]> | undefined;
+function loadSelectedRulesets(): Promise<RulesetDetail[]> {
+  if (!selectedRulesetsPromise) {
+    selectedRulesetsPromise = readFile(`${EXTENSION_PATH}/rulesets/ruleset-details.json`, 'utf8')
+      .then((raw) => (JSON.parse(raw) as RulesetDetail[]).filter((r) => r.enabled || r.group === 'annoyances'))
+      .catch((error) => {
+        selectedRulesetsPromise = undefined;
+        throw error;
+      });
+  }
+  return selectedRulesetsPromise;
+}
+
 export async function configureBlocker(context: BrowserContext) {
   const worker = context.serviceWorkers().find((worker) => worker.url().endsWith('/js/background.js')) ??
     await context.waitForEvent('serviceworker', { timeout: 10_000, predicate: (worker) => worker.url().endsWith('/js/background.js') });
-  const details = JSON.parse(await readFile(`${EXTENSION_PATH}/rulesets/ruleset-details.json`, 'utf8')) as RulesetDetail[];
-  const selected = details.filter((ruleset) => ruleset.enabled || ruleset.group === 'annoyances');
+  const selected = await loadSelectedRulesets();
   // Messages from an extension page wait for uBOL's own startup and script registration.
   const options = await context.newPage();
   try {

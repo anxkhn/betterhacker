@@ -12,6 +12,7 @@ export interface ShotRow {
   attempts: number;
   next_retry_at: number;
   enqueued_at: number;
+  captured_at: number | null;
 }
 
 export interface StoryRow {
@@ -85,17 +86,7 @@ export async function putStories(
   );
 }
 
-export async function recentStories(db: D1Database, limit: number): Promise<StoryRow[]> {
-  const { results } = await db
-    .prepare(
-      `SELECT story_id, url_key, payload FROM stories ORDER BY seen_at DESC LIMIT ?`
-    )
-    .bind(limit)
-    .all<StoryRow>();
-  return results ?? [];
-}
-
-/** Keep the table bounded so recentStories stays cheap. */
+/** Keep the table bounded so stories lookups stay cheap. */
 export async function pruneStories(db: D1Database, keep: number): Promise<number> {
   const res = await db
     .prepare(
@@ -121,7 +112,7 @@ export async function getShots(
     const placeholders = part.map(() => '?').join(',');
     const { results } = await db
       .prepare(
-        `SELECT url_key, url, status, attempts, next_retry_at, enqueued_at
+        `SELECT url_key, url, status, attempts, next_retry_at, enqueued_at, captured_at
          FROM shots WHERE url_key IN (${placeholders})`
       )
       .bind(...part)
@@ -446,6 +437,22 @@ export async function pruneExpiredShots(
     )
     .bind(cutoff, limit, cutoff)
     .all<{ url_key: string }>();
+
+  // Also drop old unreferenced non-ok rows so dead/retry entries cannot grow unboundedly.
+  await db
+    .prepare(
+      `DELETE FROM shots
+        WHERE url_key IN (
+          SELECT s.url_key
+            FROM shots s
+           WHERE s.status != 'ok'
+             AND s.enqueued_at < ?
+             AND NOT EXISTS (SELECT 1 FROM stories st WHERE st.url_key = s.url_key)
+           LIMIT ?
+        )`
+    )
+    .bind(cutoff, limit)
+    .run();
 
   return (results ?? []).map((r) => r.url_key);
 }
