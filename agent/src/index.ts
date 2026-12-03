@@ -40,13 +40,22 @@ try {
   console.warn('1Hosts list not found; running public proxy without ad-host blocklist');
   hosts = new Set();
 }
-const proxy = await startPublicProxy({ hosts });
+let activeRenderer: Renderer | undefined;
+const proxy = await startPublicProxy({
+  hosts,
+  isAllowedHost: (hostname) => activeRenderer?.isActiveNavigationHost(hostname) ?? false,
+});
 const renderer = new Renderer({
   ...DEFAULT_RENDER,
+  channel: process.env.BETTERHACKER_CHROMIUM_CHANNEL,
+  executablePath: process.env.BETTERHACKER_CHROMIUM_PATH,
   proxy: { server: proxy.server, bypass: '<-loopback>' },
   publicOnly: true,
+  captureTimeoutMs: 16_000,
   rejectBotWalls: true,
+  requireBlocker: true,
 });
+activeRenderer = renderer;
 
 let running = true;
 let consecutiveErrors = 0;

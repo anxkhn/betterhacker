@@ -221,8 +221,33 @@ export async function markOk(
   db: D1Database,
   urlKey: string,
   bytes: number,
-  source: 'agent' | 'backstop'
+  source: 'agent' | 'backstop',
+  url?: string
 ): Promise<void> {
+  const now = nowSec();
+  if (url) {
+    await db
+      .prepare(
+        `INSERT INTO shots (
+           url_key, url, status, enqueued_at, next_retry_at,
+           lease_until, claimed_by, captured_at, bytes, source, attempts
+         )
+         VALUES (?, ?, 'ok', ?, 0, 0, NULL, ?, ?, ?, 1)
+         ON CONFLICT(url_key) DO UPDATE SET
+           status = 'ok',
+           last_error = NULL,
+           next_retry_at = 0,
+           lease_until = 0,
+           claimed_by = NULL,
+           captured_at = excluded.captured_at,
+           bytes = excluded.bytes,
+           source = excluded.source,
+           attempts = shots.attempts + 1`
+      )
+      .bind(urlKey, url, now, now, bytes, source)
+      .run();
+    return;
+  }
   await db
     .prepare(
       `UPDATE shots
@@ -232,7 +257,7 @@ export async function markOk(
               attempts = attempts + 1
         WHERE url_key = ?`
     )
-    .bind(nowSec(), bytes, source, urlKey)
+    .bind(now, bytes, source, urlKey)
     .run();
 }
 
@@ -249,9 +274,11 @@ export async function markFailed(
 ): Promise<ShotStatus> {
   const now = nowSec();
   const prev = await db
-    .prepare(`SELECT attempts FROM shots WHERE url_key = ?`)
+    .prepare(`SELECT status, attempts FROM shots WHERE url_key = ?`)
     .bind(urlKey)
-    .first<{ attempts: number }>();
+    .first<{ status: ShotStatus; attempts: number }>();
+
+  if (prev?.status === 'ok') return 'ok';
 
   const attempts = (prev?.attempts ?? 0) + 1;
   const dead = attempts >= maxAttempts;
@@ -264,7 +291,7 @@ export async function markFailed(
       `UPDATE shots
           SET status = ?, attempts = ?, last_error = ?, next_retry_at = ?,
               lease_until = 0, claimed_by = NULL
-        WHERE url_key = ?`
+        WHERE url_key = ? AND status != 'ok'`
     )
     .bind(status, attempts, error.slice(0, 500), now + backoff, urlKey)
     .run();

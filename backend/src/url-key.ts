@@ -73,6 +73,12 @@ export async function urlKey(normalized: string): Promise<string> {
     .join('');
 }
 
+export const R2_PREFIX = 'betterhacker/';
+
 export function r2KeyFor(key: string): string {
   return `shots/${key}.webp`;
+}
+
+export function r2ObjectKey(relativePath: string): string {
+  return `${R2_PREFIX}${relativePath.replace(/^\/+/, '')}`;
 }
