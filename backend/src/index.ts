@@ -566,7 +566,14 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     try {
       const url = new URL(request.url);
-      const path = url.pathname;
+      if (url.hostname.endsWith('.workers.dev')) {
+        const dest = `https://api.anaskhan.me/betterhacker${url.pathname}${url.search}`;
+        return Response.redirect(dest, 301);
+      }
+      if (url.pathname !== '/betterhacker' && !url.pathname.startsWith('/betterhacker/')) {
+        return new Response('not found', { status: 404, headers: SEC_HEADERS });
+      }
+      const path = url.pathname.replace(/^\/betterhacker(?=\/|$)/, '') || '/';
 
       /* ---- public view counter & on-demand screenshot request ---- */
 
@@ -607,7 +614,7 @@ export default {
         }
         if (request.method === 'GET') {
           const cache = caches.default;
-          const cacheKey = new Request(`${url.origin}/views`, { method: 'GET' });
+          const cacheKey = new Request(`${url.origin}/betterhacker/views`, { method: 'GET' });
           const cached = await cache.match(cacheKey);
           if (cached) {
             const headers = new Headers(cached.headers);

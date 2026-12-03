@@ -4,6 +4,10 @@
 	"main": "src/index.ts",
 	"compatibility_date": "2025-04-01",
 	"compatibility_flags": ["nodejs_compat"],
+	"workers_dev": true,
+	"routes": [
+		{ "pattern": "api.anaskhan.me", "custom_domain": true }
+	],
 	"triggers": {
 		// Every minute. Ticks with nothing new cost a handful of D1 queries and
 		// one edge-cached fetch, so this is affordable on the free plan, and it

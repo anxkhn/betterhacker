@@ -53,7 +53,7 @@ node --env-file=.env --experimental-strip-types src/index.ts
 Output:
 
 ```
-BetterHacker agent "anx-mbp-4821" -> https://betterhacker-screenshot-worker.you.workers.dev
+BetterHacker agent "anx-mbp-4821" -> https://api.anaskhan.me/betterhacker
 concurrency=4 channel=chrome
 ok    a1b2c3d4e5f6a7b8c9d0  62KB  1840ms  https://example.com/post
 fail  0f1e2d3c4b5a69788796  8123ms  https://dead.example  net::ERR_NAME_NOT_RESOLVED
