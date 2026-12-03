@@ -9,11 +9,10 @@
 		{ "pattern": "api.anaskhan.me", "custom_domain": true }
 	],
 	"triggers": {
-		// Every minute. Ticks with nothing new cost a handful of D1 queries and
-		// one edge-cached fetch, so this is affordable on the free plan, and it
-		// is what makes capture near-realtime: a new front-page story is queued
-		// within ~60s and rendered by the local agent seconds later.
-		"crons": ["* * * * *"]
+		// Every 3 minutes: cuts D1 cron write volume 3x while still picking up
+		// new front-page stories quickly and rotating all 5 secondary feeds
+		// cleanly (gcd(3, 5) = 1).
+		"crons": ["*/3 * * * *"]
 	},
 	"vars": {
 		// "free" or "paid". Drives pacing (Quick Actions allow 1 request per 10s
@@ -32,9 +31,10 @@
 		// three values decide "is the Mac online, and if not, how patient are we".
 		//
 		// AGENT_ALIVE_SEC: an agent that polled within this window owns the
-		// queue and the backstop stays completely out of the way. The agent
-		// polls every 5s when idle, so 90s tolerates a lot of jitter.
-		"AGENT_ALIVE_SEC": "45",
+		// queue and the backstop stays completely out of the way. Idle polls
+		// throttle D1 heartbeat writes to AGENT_ALIVE_SEC / 2 (50s), so 100s
+		// leaves headroom for 15s idle polling and jitter while keeping failover fast.
+		"AGENT_ALIVE_SEC": "100",
 		// No agent online: how long a job waits before the backstop takes it.
 		// Short, because nothing else is coming.
 		"BACKSTOP_DELAY_SEC": "30",

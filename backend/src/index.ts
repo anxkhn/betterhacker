@@ -11,6 +11,7 @@ import { DEFAULT_CAPTURE, capture, type BrowserRunBinding } from './screenshot';
 import {
   addBudget,
   claimJobs,
+  countAgentShotsSince,
   enqueue,
   enqueuePriority,
   getBudget,
@@ -94,7 +95,7 @@ function tuning(env: Env): Tuning {
       10
     ),
     maxAttempts: Number.parseInt(env.MAX_ATTEMPTS ?? '3', 10),
-    agentAliveSec: Number.parseInt(env.AGENT_ALIVE_SEC ?? '45', 10),
+    agentAliveSec: Number.parseInt(env.AGENT_ALIVE_SEC ?? '100', 10),
     backstopDelaySec: Number.parseInt(env.BACKSTOP_DELAY_SEC ?? '30', 10),
     backstopStuckSec: Number.parseInt(env.BACKSTOP_STUCK_SEC ?? '300', 10),
   };
@@ -121,7 +122,11 @@ function authorized(request: Request, env: Env): boolean {
 
 const SECONDARY_FEEDS = ['new', 'best', 'ask', 'show', 'jobs'] as const;
 const SECONDARY_FEED_DEPTH = 90;
-const REFRESH_PER_TICK = 20;
+const CRON_INTERVAL_SEC = 180;
+const REFRESH_PER_TICK = 18;
+const SECONDARY_REFRESH_RESERVE = 4;
+const TOP_REFRESH_MIN_AGE_SEC = 1800;
+const SECONDARY_REFRESH_MIN_AGE_SEC = 7200;
 const AGENT_RETENTION_SEC = 7 * 86_400;
 const SHOT_TTL_SEC = 7 * 86_400;
 const URL_KEY_RE = /^[0-9a-f]{20}$/;
@@ -244,18 +249,8 @@ function isWebP(buf: ArrayBuffer): boolean {
   );
 }
 
-async function getStorySeenAt(db: D1Database, ids: number[]): Promise<Map<number, number>> {
-  const seen = new Map<number, number>();
-  for (let i = 0; i < ids.length; i += 100) {
-    const part = ids.slice(i, i + 100);
-    const placeholders = part.map(() => '?').join(',');
-    const { results } = await db
-      .prepare(`SELECT story_id, seen_at FROM stories WHERE story_id IN (${placeholders})`)
-      .bind(...part)
-      .all<{ story_id: number; seen_at: number }>();
-    for (const row of results ?? []) seen.set(row.story_id, row.seen_at);
-  }
-  return seen;
+function utcDayStartSec(now = new Date()): number {
+  return Math.floor(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) / 1000);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -278,11 +273,14 @@ export interface RunReport {
   agentAgeSec: number | null;
 }
 
-/** One tick, once a minute. */
-export async function runOnce(env: Env): Promise<RunReport> {
+/** One tick, every 3 minutes. */
+export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunReport> {
   const cfg = tuning(env);
   const day = utcDay();
-  const secondaryFeed = SECONDARY_FEEDS[Math.floor(nowSec() / 60) % SECONDARY_FEEDS.length];
+  const tickSec = Math.floor((scheduledTimeMs ?? Date.now()) / 1000);
+  const shouldPrune = Math.floor(tickSec / 60) % 60 < Math.floor(CRON_INTERVAL_SEC / 60);
+  const secondaryFeed =
+    SECONDARY_FEEDS[Math.floor(tickSec / CRON_INTERVAL_SEC) % SECONDARY_FEEDS.length];
   const report: RunReport = {
     secondaryFeed,
     scanned: 0,
@@ -318,20 +316,33 @@ export async function runOnce(env: Env): Promise<RunReport> {
   let refreshIds: number[] = [];
   const knownIds = ids.filter((id) => known.has(id));
   if (refreshLimit > 0 && knownIds.length > 0) {
-    const seenAt = await getStorySeenAt(env.DB, knownIds);
+    const now = nowSec();
+    const topIdSet = new Set(topIds);
     const rank = new Map(ids.map((id, i) => [id, i]));
-    refreshIds = [...knownIds]
-      .sort((a, b) => {
-        const diff = (seenAt.get(a) ?? 0) - (seenAt.get(b) ?? 0);
-        return diff !== 0 ? diff : (rank.get(a) ?? 0) - (rank.get(b) ?? 0);
-      })
-      .slice(0, refreshLimit);
+    const byOldest = (a: number, b: number) => {
+      const diff = (known.get(a)?.seen_at ?? 0) - (known.get(b)?.seen_at ?? 0);
+      return diff !== 0 ? diff : (rank.get(a) ?? 0) - (rank.get(b) ?? 0);
+    };
+    // Prioritize top stories so long-lived secondary tabs cannot starve front-page
+    // scores, while reserving a small slice for secondary feeds when eligible.
+    const topEligible = knownIds
+      .filter((id) => topIdSet.has(id) && now - (known.get(id)?.seen_at ?? 0) >= TOP_REFRESH_MIN_AGE_SEC)
+      .sort(byOldest);
+    const secondaryEligible = knownIds
+      .filter(
+        (id) => !topIdSet.has(id) && now - (known.get(id)?.seen_at ?? 0) >= SECONDARY_REFRESH_MIN_AGE_SEC
+      )
+      .sort(byOldest);
+    const secondaryQuota = Math.min(secondaryEligible.length, SECONDARY_REFRESH_RESERVE);
+    const topTake = topEligible.slice(0, Math.max(0, refreshLimit - secondaryQuota));
+    const secondaryTake = secondaryEligible.slice(0, Math.max(0, refreshLimit - topTake.length));
+    refreshIds = [...topTake, ...secondaryTake];
   }
 
   const fetchIds = [...unknownIds, ...refreshIds];
   const fetched = fetchIds.length > 0 ? await getStories(fetchIds) : [];
 
-  const inserts: { storyId: number; urlKey: string | null; payload: unknown }[] = [];
+  const inserts: { storyId: number; urlKey: string | null; payload: unknown; urlKeyUnchanged?: boolean }[] = [];
   const pending = new Map<string, string>();
   let metadataChanged = false;
 
@@ -361,7 +372,12 @@ export async function runOnce(env: Env): Promise<RunReport> {
         metadataChanged = true;
       }
     }
-    inserts.push({ storyId: story.id, urlKey: key, payload: next });
+    inserts.push({
+      storyId: story.id,
+      urlKey: key,
+      payload: next,
+      urlKeyUnchanged: prevRow !== undefined && prevRow.url_key === key,
+    });
   }
   await putStories(env.DB, inserts);
 
@@ -445,9 +461,9 @@ export async function runOnce(env: Env): Promise<RunReport> {
   report.browserMsUsed = spentThisRun;
   report.browserMsRemaining = Math.max(0, remaining);
 
-  if (Math.floor(nowSec() / 60) % 60 === 0) {
+  if (shouldPrune) {
     await Promise.all([
-      pruneStories(env.DB, Math.max(cfg.storyDepth * 5, 1000)),
+      pruneStories(env.DB, Math.max(cfg.storyDepth * 10, 1500)),
       pruneAgents(env.DB, AGENT_RETENTION_SEC),
     ]);
     const expiredKeys = await pruneExpiredShots(env.DB, SHOT_TTL_SEC, 200);
@@ -558,10 +574,10 @@ const MAX_CLAIM = 12;
 const LEGACY_WORKERS_HOST = 'betterhacker-screenshot-worker.anaskhaaan-28.workers.dev';
 
 export default {
-  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
     // Awaited rather than passed to ctx.waitUntil(): waitUntil lets the cron
     // report success even when the job threw.
-    const report = await runOnce(env);
+    const report = await runOnce(env, controller.scheduledTime);
     console.log(`cron ${JSON.stringify(report)}`);
   },
 
@@ -893,8 +909,11 @@ export default {
           const rawMax = typeof body.max === 'number' && Number.isInteger(body.max) ? body.max : 4;
           const max = Math.min(Math.max(1, rawMax), MAX_CLAIM);
           const jobs = await claimJobs(env.DB, agent, max, LEASE_SEC);
-          // Stamped even on an empty queue: an idle poll keeps the backstop down.
-          await touchAgent(env.DB, agent, jobs.length);
+          // Stamped even on an empty queue: an idle poll keeps the backstop down,
+          // while throttling D1 writes to half of AGENT_ALIVE_SEC.
+          const cfg = tuning(env);
+          const heartbeatIntervalSec = Math.max(10, Math.min(60, Math.floor(cfg.agentAliveSec / 2)));
+          await touchAgent(env.DB, agent, jobs.length, heartbeatIntervalSec);
           return Response.json({ jobs, leaseSeconds: LEASE_SEC }, { headers: SEC_HEADERS });
         }
 
@@ -934,7 +953,6 @@ export default {
             httpMetadata: SHOT_HTTP_METADATA,
           });
           await markOk(env.DB, key, body.byteLength, 'agent', normalizedUrl ?? undefined);
-          await addBudget(env.DB, utcDay(), 0, 0, 1);
 
           // Out of band so the agent is not blocked on it.
           if (!skipRepublish) {
@@ -1003,10 +1021,11 @@ export default {
             }
           );
         }
-        const [spent, stats, presence] = await Promise.all([
+        const [spent, stats, presence, todayAgentShots] = await Promise.all([
           getBudget(env.DB, day),
           queueStats(env.DB),
           lastAgentSeen(env.DB),
+          countAgentShotsSince(env.DB, utcDayStartSec()),
         ]);
         const cfg = tuning(env);
         const online = presence.ageSec !== null && presence.ageSec <= cfg.agentAliveSec;
@@ -1026,7 +1045,7 @@ export default {
               browserMsLimit: cfg.dailyBrowserMs,
               shots: spent.shots,
             },
-            agentShots: spent.agentShots,
+            agentShots: todayAgentShots,
           },
           { headers: SEC_HEADERS }
         );

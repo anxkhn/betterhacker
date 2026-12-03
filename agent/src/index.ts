@@ -19,7 +19,8 @@ const AGENT_TOKEN = process.env.AGENT_TOKEN ?? '';
 const AGENT_ID = process.env.AGENT_ID ?? `${hostname()}-${process.pid}`;
 const CONCURRENCY = Number.parseInt(process.env.CONCURRENCY ?? '4', 10);
 const BUSY_POLL_MS = Number.parseInt(process.env.BUSY_POLL_MS ?? '500', 10);
-const IDLE_POLL_MS = Number.parseInt(process.env.IDLE_POLL_MS ?? '5000', 10);
+const IDLE_POLL_MS = Number.parseInt(process.env.IDLE_POLL_MS ?? '15000', 10);
+const ERROR_BACKOFF_BASE_MS = 5000;
 const BROWSER_IDLE_MS = Number.parseInt(process.env.BROWSER_IDLE_MS ?? '120000', 10);
 const RUN_ONCE = process.argv.includes('--once');
 
@@ -62,7 +63,9 @@ let running = true;
 let consecutiveErrors = 0;
 let consecutiveInfraFailures = 0;
 const INFRA_BREAKER_THRESHOLD = 3;
-const INFRA_BREAKER_PAUSE_MS = 130_000;
+// Must exceed AGENT_ALIVE_SEC (100s) + LEASE_SEC (120s) + CRON_INTERVAL_SEC (180s)
+// so at least one cron tick observes the agent offline and lets the backstop run.
+const INFRA_BREAKER_PAUSE_MS = 390_000;
 const inFlight = new Set<Promise<boolean>>();
 let wakeSleep: (() => void) | undefined;
 
@@ -209,7 +212,10 @@ async function main(): Promise<void> {
       consecutiveErrors++;
       const message = err instanceof Error ? err.message : String(err);
       // Sleep and network loss land here. Cap the backoff so waking is quick.
-      const backoff = Math.min(IDLE_POLL_MS * 2 ** Math.min(consecutiveErrors, 5), 60_000);
+      const backoff = Math.min(
+        ERROR_BACKOFF_BASE_MS * 2 ** Math.min(consecutiveErrors, 5),
+        60_000
+      );
       console.error(`tick failed (${consecutiveErrors}): ${message}; retrying in ${backoff}ms`);
       await sleep(backoff);
     }
