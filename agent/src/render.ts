@@ -357,9 +357,9 @@ export async function prepareCapture(page: Page, settleMs: number): Promise<void
       }
     };
     hideConsent();
-    win.scrollTo(0, Math.min(720, win.innerHeight));
+    win.scrollTo({ top: Math.min(720, win.innerHeight), left: 0, behavior: 'instant' });
     await new Promise((resolve) => win.setTimeout(resolve, 150));
-    win.scrollTo(0, 0);
+    win.scrollTo({ top: 0, left: 0, behavior: 'instant' });
     hideConsent();
     const bounded = (promise: Promise<unknown>, ms: number) => Promise.race([
       promise.catch(() => undefined), new Promise((resolve) => win.setTimeout(resolve, ms)),
@@ -374,7 +374,8 @@ export async function prepareCapture(page: Page, settleMs: number): Promise<void
       bounded(Promise.all(images.map((img: any) => img.decode().catch(() => undefined))), 2_000),
     ]);
     hideConsent();
-    win.scrollTo(0, 0);
+    win.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+    await new Promise((resolve) => win.requestAnimationFrame(() => resolve(undefined)));
   }, { knownCmp: KNOWN_CMP_SELECTOR, knownAria: KNOWN_ARIA_CONSENT_SELECTOR });
 }
 
