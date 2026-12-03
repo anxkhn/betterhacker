@@ -16,7 +16,6 @@ import {
   isPdfUrl,
   isTwitterUrl,
   renderFallbackCardHtml,
-  renderPdfViewerHtml,
   type CaptureErrorCode,
   type DocumentState,
   type StoryHint,
@@ -473,14 +472,18 @@ export class Renderer {
     // Playwright's screenshot() only emits png/jpeg; CDP gives WebP directly,
     // matching what the backstop produces so R2 holds one content type.
     const client = await context.newCDPSession(page);
-    const { data } = await client.send('Page.captureScreenshot', {
-      format: 'webp',
-      quality: this.#cfg.quality,
-      captureBeyondViewport: false,
-    });
-    const buf = Buffer.from(data, 'base64');
-    if (buf.byteLength === 0) throw new CaptureError('capture_failed', 'empty screenshot');
-    return buf;
+    try {
+      const { data } = await client.send('Page.captureScreenshot', {
+        format: 'webp',
+        quality: this.#cfg.quality,
+        captureBeyondViewport: false,
+      });
+      const buf = Buffer.from(data, 'base64');
+      if (buf.byteLength === 0) throw new CaptureError('capture_failed', 'empty screenshot');
+      return buf;
+    } finally {
+      await client.detach().catch(() => undefined);
+    }
   }
 
   async #captureHtml(context: BrowserContext, html: string): Promise<Buffer> {

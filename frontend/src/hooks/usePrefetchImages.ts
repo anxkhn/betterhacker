@@ -1,94 +1,94 @@
 "use client";
 
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import { R2_BUCKET_URL } from '@/config';
 
-const requestedUrls = new Set<string>();
+const MAX_CACHE_SIZE = 500;
+const succeededUrls = new Set<string>();
+const inFlightUrls = new Set<string>();
+
+function rememberSucceeded(url: string): void {
+  if (succeededUrls.has(url)) return;
+  if (succeededUrls.size >= MAX_CACHE_SIZE) {
+    const oldest = succeededUrls.values().next().value;
+    if (oldest !== undefined) succeededUrls.delete(oldest);
+  }
+  succeededUrls.add(url);
+}
 
 function isSaveDataEnabled(): boolean {
-    if (typeof navigator === 'undefined') return false;
-    return (
-        (navigator as Navigator & { connection?: { saveData?: boolean } })
-            .connection?.saveData === true
-    );
+  if (typeof navigator === 'undefined') return false;
+  return (
+    (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData ===
+    true
+  );
 }
 
 /**
- * Sequentially prefetches screenshots one after another (waterfall order) to
- * warm the browser cache ahead of the user's scroll position on both desktop
- * and mobile. Skips only when the browser reports Save-Data is enabled.
+ * Prefetches upcoming screenshots with a 4-way concurrent pool to warm the
+ * browser cache ahead of the user's scroll position. Skips when Save-Data is
+ * enabled. Uses a bounded success cache so memory stays flat across long sessions.
  */
 export function usePrefetchImages(
-    shotKeys: string[],
-    count: number = 100,
-    enabled: boolean = true
+  shotKeys: string[],
+  count: number = 100,
+  enabled: boolean = true
 ): void {
-    const prefetchedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!enabled || shotKeys.length === 0 || isSaveDataEnabled()) return;
 
-    useEffect(() => {
-        if (!enabled) return;
-        if (shotKeys.length === 0) return;
-        if (isSaveDataEnabled()) return;
+    const queue = Array.from(
+      new Set(
+        shotKeys
+          .slice(0, count)
+          .map((key) => `${R2_BUCKET_URL}/${key}`)
+          .filter((url) => !succeededUrls.has(url) && !inFlightUrls.has(url))
+      )
+    );
+    if (queue.length === 0) return;
 
-        const keysToFetch = shotKeys.slice(0, count);
-        let cancelled = false;
+    let cancelled = false;
 
-        function loadOne(url: string): Promise<void> {
-            return new Promise<void>((resolve) => {
-                const img = new Image();
-                img.fetchPriority = 'low';
-                img.decoding = 'async';
-                img.onload = () => resolve();
-                img.onerror = () => resolve();
-                img.src = url;
-            });
-        }
-
-        async function runPool() {
-            const queue = keysToFetch.filter((key) => {
-                const url = `${R2_BUCKET_URL}/${key}`;
-                return !prefetchedRef.current.has(key) && !requestedUrls.has(url);
-            });
-            let index = 0;
-            const concurrency = 4;
-            await Promise.all(
-                Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
-                    while (!cancelled && index < queue.length) {
-                        const key = queue[index++];
-                        const url = `${R2_BUCKET_URL}/${key}`;
-                        if (prefetchedRef.current.has(key) || requestedUrls.has(url)) continue;
-                        requestedUrls.add(url);
-                        await loadOne(url);
-                        prefetchedRef.current.add(key);
-                    }
-                })
-            );
-        }
-
-        const timer = window.setTimeout(() => {
-            if (!cancelled) {
-                void runPool();
-            }
-        }, 100);
-
-        return () => {
-            cancelled = true;
-            window.clearTimeout(timer);
+    function loadOne(url: string): Promise<void> {
+      inFlightUrls.add(url);
+      return new Promise<void>((resolve) => {
+        const img = new Image();
+        img.fetchPriority = 'low';
+        img.decoding = 'async';
+        img.onload = () => {
+          inFlightUrls.delete(url);
+          rememberSucceeded(url);
+          resolve();
         };
-    }, [shotKeys, count, enabled]);
-}
+        img.onerror = () => {
+          inFlightUrls.delete(url);
+          resolve();
+        };
+        img.src = url;
+      });
+    }
 
-/**
- * Preload a single screenshot (for IntersectionObserver triggers).
- */
-export function preloadImage(shotKey: string): void {
-    if (!shotKey || isSaveDataEnabled()) return;
-    const url = `${R2_BUCKET_URL}/${shotKey}`;
-    if (requestedUrls.has(url)) return;
-    requestedUrls.add(url);
+    async function runPool() {
+      let index = 0;
+      const concurrency = 4;
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+          while (!cancelled && index < queue.length) {
+            const url = queue[index++];
+            if (succeededUrls.has(url) || inFlightUrls.has(url)) continue;
+            await loadOne(url);
+          }
+        })
+      );
+    }
 
-    const img = new Image();
-    img.decoding = 'async';
-    img.fetchPriority = 'low';
-    img.src = url;
+    const timer = window.setTimeout(() => {
+      if (!cancelled) void runPool();
+    }, 100);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [shotKeys, count, enabled]);
 }

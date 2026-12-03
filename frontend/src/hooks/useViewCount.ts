@@ -53,12 +53,14 @@ export function useViewCount(): ViewCounts | null {
       if (!sessionStorage.getItem(key)) {
         sessionStorage.setItem(key, '1');
         const payload = JSON.stringify({ p: route });
-        if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        const queued =
+          typeof navigator !== 'undefined' &&
+          typeof navigator.sendBeacon === 'function' &&
           navigator.sendBeacon(
             `${WORKER_API_URL}/views`,
             new Blob([payload], { type: 'text/plain' })
           );
-        } else {
+        if (!queued) {
           void fetch(`${WORKER_API_URL}/views`, {
             method: 'POST',
             headers: { 'Content-Type': 'text/plain' },

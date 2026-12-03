@@ -103,13 +103,14 @@ async function complete(job: Job, image: Buffer): Promise<void> {
     {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'image/webp' },
-      body: new Uint8Array(image),
+      body: new Uint8Array(image.buffer, image.byteOffset, image.byteLength),
       signal: AbortSignal.timeout(15_000),
     }
   );
   if (!res.ok) {
     throw new Error(`complete ${res.status}: ${(await res.text()).slice(0, 200)}`);
   }
+  await res.body?.cancel().catch(() => undefined);
 }
 
 async function reportFailure(job: Job, error: string): Promise<void> {

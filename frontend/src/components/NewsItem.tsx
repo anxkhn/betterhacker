@@ -20,19 +20,21 @@ function requestMissingScreenshot(rawUrl?: string): void {
   requestedMissingUrls.add(rawUrl);
   try {
     const payload = JSON.stringify({ url: rawUrl });
-    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+    const queued =
+      typeof navigator !== 'undefined' &&
+      typeof navigator.sendBeacon === 'function' &&
       navigator.sendBeacon(
         `${WORKER_API_URL}/jobs/request`,
         new Blob([payload], { type: 'text/plain' })
       );
-      return;
+    if (!queued) {
+      void fetch(`${WORKER_API_URL}/jobs/request`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: payload,
+        keepalive: true,
+      }).catch(() => undefined);
     }
-    void fetch(`${WORKER_API_URL}/jobs/request`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      body: payload,
-      keepalive: true,
-    }).catch(() => undefined);
   } catch {
     // Best-effort background enqueue.
   }

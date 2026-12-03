@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS stories (
 );
 
 CREATE INDEX IF NOT EXISTS idx_stories_seen ON stories (seen_at);
+CREATE INDEX IF NOT EXISTS idx_stories_url_seen ON stories (url_key, seen_at);
 
 -- Hard spend guard for the metered backstop path only. Agent renders are free
 -- and are counted but never limited. One row per UTC day.
