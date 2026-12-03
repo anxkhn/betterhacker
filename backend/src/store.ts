@@ -20,6 +20,7 @@ export interface StoryRow {
   story_id: number;
   url_key: string | null;
   payload: string;
+  seen_at: number;
 }
 
 export interface Job {
@@ -59,7 +60,7 @@ export async function getKnownStories(
     const placeholders = part.map(() => '?').join(',');
     const { results } = await db
       .prepare(
-        `SELECT story_id, url_key, payload FROM stories WHERE story_id IN (${placeholders})`
+        `SELECT story_id, url_key, payload, seen_at FROM stories WHERE story_id IN (${placeholders})`
       )
       .bind(...part)
       .all<StoryRow>();
@@ -70,11 +71,16 @@ export async function getKnownStories(
 
 export async function putStories(
   db: D1Database,
-  rows: { storyId: number; urlKey: string | null; payload: unknown }[]
+  rows: { storyId: number; urlKey: string | null; payload: unknown; urlKeyUnchanged?: boolean }[]
 ): Promise<void> {
   if (rows.length === 0) return;
   const now = nowSec();
-  const stmt = db.prepare(
+  // Omitting url_key from UPDATE avoids rewriting idx_stories_url in SQLite,
+  // cutting each unchanged-key refresh from 2 rows_written to 1.
+  const updateSameKeyStmt = db.prepare(
+    `UPDATE stories SET payload = ?, seen_at = ? WHERE story_id = ?`
+  );
+  const upsertStmt = db.prepare(
     `INSERT INTO stories (story_id, url_key, payload, seen_at)
      VALUES (?, ?, ?, ?)
      ON CONFLICT(story_id) DO UPDATE SET
@@ -83,7 +89,11 @@ export async function putStories(
        seen_at = excluded.seen_at`
   );
   await db.batch(
-    rows.map((r) => stmt.bind(r.storyId, r.urlKey, JSON.stringify(r.payload), now))
+    rows.map((r) =>
+      r.urlKeyUnchanged
+        ? updateSameKeyStmt.bind(JSON.stringify(r.payload), now, r.storyId)
+        : upsertStmt.bind(r.storyId, r.urlKey, JSON.stringify(r.payload), now)
+    )
   );
 }
 
@@ -353,6 +363,20 @@ export async function addBudget(
     .run();
 }
 
+export async function countAgentShotsSince(db: D1Database, sinceSec: number): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS n
+         FROM shots
+        WHERE status = 'ok'
+          AND source = 'agent'
+          AND captured_at >= ?`
+    )
+    .bind(sinceSec)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Agent liveness                                                              */
 /* -------------------------------------------------------------------------- */
@@ -364,20 +388,25 @@ export interface AgentPresence {
   ageSec: number | null;
 }
 
-/** Stamped on every claim, including empty ones: an idle poll is proof of life. */
+/**
+ * Stamp agent liveness. Always writes when jobs were claimed; throttles idle
+ * heartbeat writes to once per heartbeatIntervalSec to save D1 rows_written.
+ */
 export async function touchAgent(
   db: D1Database,
   agentId: string,
-  claimed: number
+  claimed: number,
+  heartbeatIntervalSec = 60
 ): Promise<void> {
   await db
     .prepare(
       `INSERT INTO agents (agent_id, last_seen, claimed) VALUES (?, ?, ?)
        ON CONFLICT(agent_id) DO UPDATE SET
          last_seen = excluded.last_seen,
-         claimed   = agents.claimed + excluded.claimed`
+         claimed   = agents.claimed + excluded.claimed
+       WHERE excluded.claimed > 0 OR excluded.last_seen - agents.last_seen >= ?`
     )
-    .bind(agentId, nowSec(), claimed)
+    .bind(agentId, nowSec(), claimed, heartbeatIntervalSec)
     .run();
 }
 

@@ -30,11 +30,14 @@ CREATE TABLE IF NOT EXISTS shots (
   source        TEXT                       -- 'agent' | 'backstop'
 );
 
--- Drives the claim query and the backstop sweep. Without this index both
--- degenerate into full table scans and burn D1 rows-read quota on every poll.
-CREATE INDEX IF NOT EXISTS idx_shots_queue ON shots (status, next_retry_at, enqueued_at);
-CREATE INDEX IF NOT EXISTS idx_shots_lease ON shots (status, lease_until);
-CREATE INDEX IF NOT EXISTS idx_shots_captured ON shots (status, captured_at);
+-- Partial indexes keep D1 rows_written low: completed ('ok') and tombstoned
+-- ('dead') rows stay out of the queue and lease indexes entirely.
+CREATE INDEX IF NOT EXISTS idx_shots_queue
+  ON shots (status, next_retry_at, enqueued_at)
+  WHERE status IN ('pending', 'retry');
+CREATE INDEX IF NOT EXISTS idx_shots_lease
+  ON shots (lease_until)
+  WHERE status = 'claimed';
 
 -- Cache of HN item metadata so we do not re-fetch item/{id}.json every run.
 -- This is what keeps us under the 50 external-subrequest cap on Workers Free.
@@ -45,11 +48,13 @@ CREATE TABLE IF NOT EXISTS stories (
   seen_at  INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_stories_seen ON stories (seen_at);
-CREATE INDEX IF NOT EXISTS idx_stories_url_seen ON stories (url_key, seen_at);
+-- Omit seen_at from the index so refreshing story metadata/seen_at costs 1 row
+-- written instead of 3. The table is pruned hourly to ~1,000 rows.
+CREATE INDEX IF NOT EXISTS idx_stories_url ON stories (url_key);
 
 -- Hard spend guard for the metered backstop path only. Agent renders are free
--- and are counted but never limited. One row per UTC day.
+-- and are no longer written here on upload (agent_shots is legacy; /status
+-- counts today's agent-captured URLs directly from shots). One row per UTC day.
 CREATE TABLE IF NOT EXISTS budget (
   day        TEXT PRIMARY KEY,             -- YYYY-MM-DD (UTC)
   browser_ms INTEGER NOT NULL DEFAULT 0,   -- billed Browser Run time
@@ -66,8 +71,6 @@ CREATE TABLE IF NOT EXISTS agents (
   last_seen INTEGER NOT NULL,
   claimed   INTEGER NOT NULL DEFAULT 0
 );
-
-CREATE INDEX IF NOT EXISTS idx_agents_seen ON agents (last_seen);
 
 -- Privacy-respecting view counters (no IPs, no user agents, no cookies).
 CREATE TABLE IF NOT EXISTS views_daily (
