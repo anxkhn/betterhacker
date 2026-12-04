@@ -25,15 +25,18 @@ const INACTIVE_HREF = `data:image/svg+xml,${encodeURIComponent(INACTIVE_SVG)}`;
 export default function FaviconSync() {
   useEffect(() => {
     let createdLink: HTMLLinkElement | null = null;
+    let isHiddenApplied = false;
 
-    const sync = () => {
-      const href = document.visibilityState === 'hidden' ? INACTIVE_HREF : ACTIVE_HREF;
+    const applyHidden = () => {
       const icons = document.head.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]');
       if (icons.length > 0) {
         icons.forEach((el) => {
-          if (el.href !== href) {
+          if (!el.dataset.activeHref && el.href !== INACTIVE_HREF) {
+            el.dataset.activeHref = el.href;
+          }
+          if (el.href !== INACTIVE_HREF) {
             el.type = 'image/svg+xml';
-            el.href = href;
+            el.href = INACTIVE_HREF;
           }
         });
       } else {
@@ -41,19 +44,42 @@ export default function FaviconSync() {
         createdLink.rel = 'icon';
         createdLink.type = 'image/svg+xml';
         createdLink.sizes = 'any';
-        createdLink.href = href;
+        createdLink.dataset.activeHref = ACTIVE_HREF;
+        createdLink.href = INACTIVE_HREF;
         document.head.appendChild(createdLink);
+      }
+      isHiddenApplied = true;
+    };
+
+    const restoreVisible = () => {
+      if (!isHiddenApplied) return;
+      const icons = document.head.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]');
+      icons.forEach((el) => {
+        const original = el.dataset.activeHref || ACTIVE_HREF;
+        if (el.href !== original) {
+          el.type = 'image/svg+xml';
+          el.href = original;
+        }
+      });
+      isHiddenApplied = false;
+    };
+
+    const sync = () => {
+      if (document.visibilityState === 'hidden') {
+        applyHidden();
+      } else {
+        restoreVisible();
       }
     };
 
-    sync();
-
-    // Next.js metadata can insert a <link rel="icon"> after initial mount or on navigation.
+    // Only touch the DOM when hidden; while visible, leave Next.js's static
+    // active icon untouched so client-side route transitions never flicker.
     const observer = new MutationObserver((mutations) => {
+      if (document.visibilityState !== 'hidden') return;
       for (const m of mutations) {
         for (const node of m.addedNodes) {
           if (node instanceof HTMLLinkElement && /\bicon\b/i.test(node.rel)) {
-            sync();
+            applyHidden();
             return;
           }
         }
@@ -61,6 +87,7 @@ export default function FaviconSync() {
     });
     observer.observe(document.head, { childList: true });
 
+    sync();
     document.addEventListener('visibilitychange', sync);
     window.addEventListener('pageshow', sync);
 
@@ -68,6 +95,7 @@ export default function FaviconSync() {
       observer.disconnect();
       document.removeEventListener('visibilitychange', sync);
       window.removeEventListener('pageshow', sync);
+      restoreVisible();
       createdLink?.remove();
     };
   }, []);
