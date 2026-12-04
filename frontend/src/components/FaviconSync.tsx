@@ -25,19 +25,16 @@ const INACTIVE_HREF = `data:image/svg+xml,${encodeURIComponent(INACTIVE_SVG)}`;
 export default function FaviconSync() {
   useEffect(() => {
     let createdLink: HTMLLinkElement | null = null;
-    let lastVisible: boolean | null = null;
 
-    const apply = () => {
-      const visible = document.visibilityState !== 'hidden';
-      if (visible === lastVisible) return;
-      lastVisible = visible;
-
-      const href = visible ? ACTIVE_HREF : INACTIVE_HREF;
+    const sync = () => {
+      const href = document.visibilityState === 'hidden' ? INACTIVE_HREF : ACTIVE_HREF;
       const icons = document.head.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]');
       if (icons.length > 0) {
         icons.forEach((el) => {
-          el.type = 'image/svg+xml';
-          el.href = href;
+          if (el.href !== href) {
+            el.type = 'image/svg+xml';
+            el.href = href;
+          }
         });
       } else {
         createdLink = document.createElement('link');
@@ -49,13 +46,28 @@ export default function FaviconSync() {
       }
     };
 
-    apply();
-    document.addEventListener('visibilitychange', apply);
-    window.addEventListener('pageshow', apply);
+    sync();
+
+    // Next.js metadata can insert a <link rel="icon"> after initial mount or on navigation.
+    const observer = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (node instanceof HTMLLinkElement && /\bicon\b/i.test(node.rel)) {
+            sync();
+            return;
+          }
+        }
+      }
+    });
+    observer.observe(document.head, { childList: true });
+
+    document.addEventListener('visibilitychange', sync);
+    window.addEventListener('pageshow', sync);
 
     return () => {
-      document.removeEventListener('visibilitychange', apply);
-      window.removeEventListener('pageshow', apply);
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', sync);
+      window.removeEventListener('pageshow', sync);
       createdLink?.remove();
     };
   }, []);
