@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <style>
+    .box { fill: #ff6600; stroke: #141414; stroke-width: 4; }
+    @media (prefers-color-scheme: dark) {
+      .box { stroke: #ededed; }
+    }
+  </style>
+  <g transform="translate(8 8)">
+    <rect class="box" x="2" y="2" width="52" height="52" />
+    <path
+      d="M13 12h9.5L28 24.5 33.5 12H43L32 32.5V44h-8V32.5L13 12Z"
+      fill="#050505"
+    />
+  </g>
+</svg>
