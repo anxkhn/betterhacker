@@ -4,6 +4,7 @@ import "./globals.css";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import EngagementToast from "@/components/EngagementToast";
+import FaviconSync from "@/components/FaviconSync";
 import ThemeSync from "@/components/ThemeSync";
 import styles from "./layout.module.css";
 import { R2_BUCKET_URL, SITE_DESCRIPTION, SITE_NAME, SITE_URL } from "@/config";
@@ -124,6 +125,7 @@ export default function RootLayout({
       </head>
       <body>
         <ThemeSync />
+        <FaviconSync />
         <a href="#main" className={styles.skipLink}>
           Skip to content
         </a>
