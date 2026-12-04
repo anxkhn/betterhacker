@@ -8,7 +8,7 @@ import FaviconSync from "@/components/FaviconSync";
 import ThemeSync from "@/components/ThemeSync";
 import styles from "./layout.module.css";
 import { R2_BUCKET_URL, SITE_DESCRIPTION, SITE_NAME, SITE_URL } from "@/config";
-import { ACTIVE_FAVICON_HREF } from "@/lib/favicon";
+import { ACTIVE_FAVICON_HREF, MANIFEST_HREF } from "@/lib/favicon";
 
 const mono = JetBrains_Mono({
   subsets: ["latin"],
@@ -116,6 +116,7 @@ export default function RootLayout({
     >
       <head>
         <link rel="icon" type="image/svg+xml" sizes="any" href={ACTIVE_FAVICON_HREF} />
+        <link rel="manifest" href={MANIFEST_HREF} />
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         <link rel="preconnect" href="https://hacker-news.firebaseio.com" />
         <link rel="preconnect" href="https://hn.algolia.com" />

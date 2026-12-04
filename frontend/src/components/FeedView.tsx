@@ -63,17 +63,55 @@ async function attachShotAsync(item: HNItem, shotById: Map<number, string>): Pro
   return derived ? { ...item, shot: derived } : item;
 }
 
+interface CachedFeed {
+  r2Stories: HNItem[];
+  remainingIds: number[];
+  preloadTotal: number;
+  shotById: Map<number, string>;
+}
+
+const feedCache = new Map<HNFeedType, CachedFeed>();
+
+function sameStoryList(prev: HNItem[], next: HNItem[]): boolean {
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < next.length; i += 1) {
+    const a = prev[i];
+    const b = next[i];
+    if (
+      !a ||
+      a.id !== b.id ||
+      a.shot !== b.shot ||
+      a.url !== b.url ||
+      a.points !== b.points ||
+      a.comments_count !== b.comments_count ||
+      a.title !== b.title ||
+      a.time_ago !== b.time_ago
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
-  const [r2Stories, setR2Stories] = useState<HNItem[]>([]);
+  const initialCached = feedCache.get(feed);
+  const [r2Stories, setR2Stories] = useState<HNItem[]>(
+    () => initialCached?.r2Stories ?? []
+  );
   const [apiStories, setApiStories] = useState<HNItem[]>([]);
   // Ids from the live feed ranking that we have not requested yet.
   // For the top feed, stories.json is an older, capped snapshot rather than a
   // prefix of this ranking, so ids already covered by it are removed up front
   // instead of being skipped by offset.
-  const [remainingIds, setRemainingIds] = useState<number[]>([]);
-  const [preloadTotal, setPreloadTotal] = useState(0);
+  const [remainingIds, setRemainingIds] = useState<number[]>(
+    () => initialCached?.remainingIds ?? []
+  );
+  const [preloadTotal, setPreloadTotal] = useState(
+    () => initialCached?.preloadTotal ?? 0
+  );
   const [preloading, setPreloading] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialCached);
+  const [initialReady, setInitialReady] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -84,21 +122,33 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
   // walk the whole ranking without any user scrolling.
   const loadingMoreRef = useRef(false);
   const apiStoriesRef = useRef<HNItem[]>([]);
-  const loadedIdsRef = useRef<Set<number>>(new Set());
-  const remainingIdsRef = useRef<number[]>([]);
-  const shotByIdRef = useRef<Map<number, string>>(new Map());
+  const loadedIdsRef = useRef<Set<number>>(
+    new Set(initialCached?.r2Stories.map((s) => s.id) ?? [])
+  );
+  const remainingIdsRef = useRef<number[]>(initialCached?.remainingIds ?? []);
+  const shotByIdRef = useRef<Map<number, string>>(
+    initialCached?.shotById ?? new Map()
+  );
   const generationRef = useRef(0);
+  const initialReadyRef = useRef(false);
 
   // Initial load from R2 / HN API
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
-    generationRef.current += 1;
+    const gen = generationRef.current + 1;
+    generationRef.current = gen;
     loadingMoreRef.current = false;
+    initialReadyRef.current = false;
+
+    const cached = reloadKey === 0 ? feedCache.get(feed) : undefined;
 
     async function loadInitial() {
+      setInitialReady(false);
       setLoadingMore(false);
-      setLoading(true);
+      if (!cached) {
+        setLoading(true);
+      }
       setError(null);
 
       // The pre-cached feed JSON and the live feed ranking are independent, so
@@ -163,14 +213,13 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
           stories = await Promise.all(
             fallbackItemsResult.value.map(item => attachShotAsync(item, shotById))
           );
+          if (cancelled || generationRef.current !== gen) return;
           usedHnFallback = stories.length > 0;
         } else if (!controller.signal.aborted) {
           apiFailed = true;
           console.error('Failed to load stories from HN API:', fallbackItemsResult.reason);
         }
       }
-
-      shotByIdRef.current = shotById;
 
       if (!r2Failed && stories.length > 0) {
         initClarity();
@@ -187,24 +236,54 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
       }
 
       const uniqueStories = dedupeById(stories);
+      // Keep the cached full snapshot on refresh failure (or if an R2 outage
+      // falls back to a smaller first batch than what is already on screen).
+      if (
+        cached &&
+        r2Failed &&
+        (uniqueStories.length === 0 ||
+          (usedHnFallback && uniqueStories.length < cached.r2Stories.length))
+      ) {
+        initialReadyRef.current = true;
+        setLoading(false);
+        setInitialReady(true);
+        return;
+      }
+
+      shotByIdRef.current = shotById;
+
       const loadedIds = new Set(uniqueStories.map(s => s.id));
       const pending = (usedHnFallback ? ids.slice(BATCH_SIZE) : ids).filter(
         id => !loadedIds.has(id)
       );
+      const nextTotal = ids.length > 0 ? ids.length : uniqueStories.length;
 
       loadedIdsRef.current = loadedIds;
       apiStoriesRef.current = [];
       remainingIdsRef.current = pending;
 
-      setR2Stories(uniqueStories);
-      setApiStories([]);
+      if (uniqueStories.length > 0) {
+        feedCache.set(feed, {
+          r2Stories: uniqueStories,
+          remainingIds: pending,
+          preloadTotal: nextTotal,
+          shotById,
+        });
+      } else if (!r2Failed && !apiFailed) {
+        feedCache.delete(feed);
+      }
+
+      setR2Stories(prev => (sameStoryList(prev, uniqueStories) ? prev : uniqueStories));
+      setApiStories(prev => (prev.length === 0 ? prev : []));
       setRemainingIds(pending);
-      setPreloadTotal(ids.length > 0 ? ids.length : uniqueStories.length);
+      setPreloadTotal(nextTotal);
       setPreloading(pending.length > 0);
       if (uniqueStories.length === 0 && r2Failed && apiFailed) {
         setError('Could not reach the story feed or the Hacker News API.');
       }
+      initialReadyRef.current = true;
       setLoading(false);
+      setInitialReady(true);
     }
 
     loadInitial();
@@ -219,7 +298,7 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
   // from the feed into memory in bounded waves so infinite scrolling reveals
   // stories instantaneously.
   useEffect(() => {
-    if (loading || remainingIdsRef.current.length === 0) return;
+    if (!initialReady || remainingIdsRef.current.length === 0) return;
 
     let cancelled = false;
     const controller = new AbortController();
@@ -323,12 +402,12 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
       window.clearTimeout(timerId);
       controller.abort();
     };
-  }, [feed, loading, reloadKey]);
+  }, [feed, initialReady, reloadKey]);
 
   // Load more stories from the HN API. Referentially stable by design; all
   // mutable inputs are read from refs.
   const loadMoreFromApi = useCallback(async () => {
-    if (loadingMoreRef.current) return;
+    if (!initialReadyRef.current || loadingMoreRef.current) return;
 
     const nextIds = remainingIdsRef.current.slice(0, BATCH_SIZE);
     if (nextIds.length === 0) return;
@@ -398,12 +477,13 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
   }, []);
 
   const handleRetry = useCallback(() => {
+    feedCache.delete(feed);
     generationRef.current += 1;
     loadingMoreRef.current = false;
     setLoadingMore(false);
     setPreloading(false);
     setReloadKey(key => key + 1);
-  }, []);
+  }, [feed]);
 
   // Feed JSON snapshots are republished whenever a capture completes, so
   // re-read the active feed periodically. Without this, screenshots finished
@@ -448,21 +528,15 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
           setApiStories(filteredApi);
         }
 
-        setR2Stories(prev => {
-          let changed = prev.length !== uniqueFresh.length;
-          if (!changed) {
-            for (const [index, story] of uniqueFresh.entries()) {
-              const old = prev[index];
-              if (!old || old.id !== story.id || old.shot !== story.shot ||
-                  old.points !== story.points || old.comments_count !== story.comments_count ||
-                  old.title !== story.title || old.time_ago !== story.time_ago) {
-                changed = true;
-                break;
-              }
-            }
-          }
-          return changed ? uniqueFresh : prev;
+        const prevCached = feedCache.get(feed);
+        feedCache.set(feed, {
+          r2Stories: uniqueFresh,
+          remainingIds: remainingIdsRef.current,
+          preloadTotal: prevCached?.preloadTotal ?? uniqueFresh.length,
+          shotById: shotByIdRef.current,
         });
+
+        setR2Stories(prev => (sameStoryList(prev, uniqueFresh) ? prev : uniqueFresh));
       } catch {
         // Transient; the next tick will retry.
       }
@@ -517,7 +591,7 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
         apiStories={apiStories}
         onLoadMore={loadMoreFromApi}
         loadingMore={loadingMore}
-        hasMore={remainingIds.length > 0}
+        hasMore={initialReady && remainingIds.length > 0}
         totalAvailable={preloadTotal}
         preloading={preloading}
       />

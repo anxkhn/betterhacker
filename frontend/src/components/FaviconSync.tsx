@@ -8,6 +8,11 @@ export default function FaviconSync() {
     let createdLink: HTMLLinkElement | null = null;
     let lastHidden: boolean | null = null;
 
+    // Warm the inactive icon in the browser cache so switching tabs swaps
+    // without a decode/fetch delay.
+    const preloadInactive = new Image();
+    preloadInactive.src = INACTIVE_FAVICON_HREF;
+
     const sync = () => {
       const hidden = document.visibilityState === 'hidden';
       if (hidden === lastHidden) return;
@@ -16,16 +21,16 @@ export default function FaviconSync() {
       const href = hidden ? INACTIVE_FAVICON_HREF : ACTIVE_FAVICON_HREF;
       const link = document.head.querySelector<HTMLLinkElement>('link[rel~="icon"]');
       if (link) {
-        if (link.href !== href) {
+        if (link.getAttribute('href') !== href) {
           link.type = 'image/svg+xml';
-          link.href = href;
+          link.setAttribute('href', href);
         }
       } else {
         createdLink = document.createElement('link');
         createdLink.rel = 'icon';
         createdLink.type = 'image/svg+xml';
         createdLink.sizes = 'any';
-        createdLink.href = href;
+        createdLink.setAttribute('href', href);
         document.head.appendChild(createdLink);
       }
     };
