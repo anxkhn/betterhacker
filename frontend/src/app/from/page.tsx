@@ -6,6 +6,8 @@ import styles from './page.module.css';
 export const metadata: Metadata = {
   title: 'From Domain',
   description: 'Browse Hacker News submissions by domain on BetterHacker.',
+  alternates: { canonical: '/from/' },
+  robots: { index: false, follow: true, googleBot: { index: false, follow: true } },
 };
 
 export default function FromPage() {
