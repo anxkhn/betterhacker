@@ -6,6 +6,8 @@ import styles from './page.module.css';
 export const metadata: Metadata = {
   title: 'Discussion',
   description: 'Read Hacker News stories and nested comment threads on BetterHacker.',
+  alternates: { canonical: '/item/' },
+  robots: { index: false, follow: true, googleBot: { index: false, follow: true } },
 };
 
 export default function ItemPage() {

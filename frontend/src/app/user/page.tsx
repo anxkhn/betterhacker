@@ -6,6 +6,8 @@ import styles from './page.module.css';
 export const metadata: Metadata = {
   title: 'User Profile',
   description: 'View Hacker News user profiles, karma, bio, stories, and comments on BetterHacker.',
+  alternates: { canonical: '/user/' },
+  robots: { index: false, follow: true, googleBot: { index: false, follow: true } },
 };
 
 export default function UserPage() {
