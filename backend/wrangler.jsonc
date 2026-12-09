@@ -4,7 +4,7 @@
 	"main": "src/index.ts",
 	"compatibility_date": "2025-04-01",
 	"compatibility_flags": ["nodejs_compat"],
-	"workers_dev": true,
+	"workers_dev": false,
 	// api.anaskhan.me is owned by the api-anaskhan-me gateway Worker (anxkhn/labs/workers/api-gateway),
 	// which dispatches /betterhacker/* here via a Cloudflare Service Binding.
 	"triggers": {
