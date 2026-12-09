@@ -42,11 +42,21 @@ function fetchViews(): Promise<ViewCounts | null> {
   return inflightFetch;
 }
 
+const BOT_UA_RE = /bot|crawl|spider|headless|preview|lighthouse|uptime/i;
+
+function isLikelyBot(): boolean {
+  if (typeof navigator === 'undefined') return true;
+  if (navigator.webdriver) return true;
+  const ua = (navigator.userAgent ?? '').trim();
+  return !ua || BOT_UA_RE.test(ua);
+}
+
 export function useViewCount(): ViewCounts | null {
   const pathname = usePathname() ?? '/';
   const [counts, setCounts] = useState<ViewCounts | null>(cachedViews);
 
   useEffect(() => {
+    if (isLikelyBot()) return;
     const route = normalizePath(pathname);
     try {
       const key = `bh:v:${route}`;

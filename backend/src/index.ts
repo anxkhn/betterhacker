@@ -616,11 +616,22 @@ export default {
         }
         if (request.method === 'POST') {
           const origin = request.headers.get('Origin') ?? '';
-          const ua = request.headers.get('User-Agent') ?? '';
+          const ua = (request.headers.get('User-Agent') ?? '').trim();
           const secFetchSite = request.headers.get('Sec-Fetch-Site');
-          const cfBot = (request as Request & { cf?: { botManagement?: { verifiedBot?: boolean } } }).cf
-            ?.botManagement?.verifiedBot;
-          if (!ALLOWED_ORIGINS.has(origin) || !secFetchSite || cfBot || BOT_UA_RE.test(ua)) {
+          const cfBot =
+            (request as Request & { cf?: { botManagement?: { verifiedBot?: boolean }; verifiedBotCategory?: string } }).cf
+              ?.botManagement?.verifiedBot ||
+            Boolean(
+              (request as Request & { cf?: { verifiedBotCategory?: string } }).cf?.verifiedBotCategory
+            );
+          if (
+            !ALLOWED_ORIGINS.has(origin) ||
+            !secFetchSite ||
+            !ua ||
+            cfBot ||
+            request.headers.has('signature-agent') ||
+            BOT_UA_RE.test(ua)
+          ) {
             return new Response(null, { status: 204, headers: { ...cors, ...SEC_HEADERS } });
           }
           if (env.RL_VIEWS) {
@@ -645,6 +656,16 @@ export default {
           return new Response(null, { status: 204, headers: { ...cors, ...SEC_HEADERS } });
         }
         if (request.method === 'GET') {
+          const ua = (request.headers.get('User-Agent') ?? '').trim();
+          const cfBot =
+            (request as Request & { cf?: { botManagement?: { verifiedBot?: boolean }; verifiedBotCategory?: string } }).cf
+              ?.botManagement?.verifiedBot ||
+            Boolean(
+              (request as Request & { cf?: { verifiedBotCategory?: string } }).cf?.verifiedBotCategory
+            );
+          if (!ua || cfBot || request.headers.has('signature-agent') || BOT_UA_RE.test(ua)) {
+            return new Response(null, { status: 403, headers: { ...cors, ...SEC_HEADERS } });
+          }
           const cache = caches.default;
           const cacheKey = new Request(`${url.origin}/betterhacker/views`, { method: 'GET' });
           const cached = await cache.match(cacheKey);
@@ -694,11 +715,22 @@ export default {
         }
         if (request.method === 'POST') {
           const origin = request.headers.get('Origin') ?? '';
-          const ua = request.headers.get('User-Agent') ?? '';
+          const ua = (request.headers.get('User-Agent') ?? '').trim();
           const secFetchSite = request.headers.get('Sec-Fetch-Site');
-          const cfBot = (request as Request & { cf?: { botManagement?: { verifiedBot?: boolean } } }).cf
-            ?.botManagement?.verifiedBot;
-          if (!ALLOWED_ORIGINS.has(origin) || !secFetchSite || cfBot || BOT_UA_RE.test(ua)) {
+          const cfBot =
+            (request as Request & { cf?: { botManagement?: { verifiedBot?: boolean }; verifiedBotCategory?: string } }).cf
+              ?.botManagement?.verifiedBot ||
+            Boolean(
+              (request as Request & { cf?: { verifiedBotCategory?: string } }).cf?.verifiedBotCategory
+            );
+          if (
+            !ALLOWED_ORIGINS.has(origin) ||
+            !secFetchSite ||
+            !ua ||
+            cfBot ||
+            request.headers.has('signature-agent') ||
+            BOT_UA_RE.test(ua)
+          ) {
             return new Response(null, { status: 204, headers: { ...cors, ...SEC_HEADERS } });
           }
           if (env.RL_VIEWS) {
@@ -842,9 +874,22 @@ export default {
         }
         if (request.method === 'POST') {
           const origin = request.headers.get('Origin') ?? '';
-          const ua = request.headers.get('User-Agent') ?? '';
+          const ua = (request.headers.get('User-Agent') ?? '').trim();
           const secFetchSite = request.headers.get('Sec-Fetch-Site');
-          if (!ALLOWED_ORIGINS.has(origin) || !secFetchSite || BOT_UA_RE.test(ua)) {
+          const cfBot =
+            (request as Request & { cf?: { botManagement?: { verifiedBot?: boolean }; verifiedBotCategory?: string } }).cf
+              ?.botManagement?.verifiedBot ||
+            Boolean(
+              (request as Request & { cf?: { verifiedBotCategory?: string } }).cf?.verifiedBotCategory
+            );
+          if (
+            !ALLOWED_ORIGINS.has(origin) ||
+            !secFetchSite ||
+            !ua ||
+            cfBot ||
+            request.headers.has('signature-agent') ||
+            BOT_UA_RE.test(ua)
+          ) {
             return new Response(null, { status: 204, headers: { ...cors, ...SEC_HEADERS } });
           }
           if (env.RL_REQUEST) {
