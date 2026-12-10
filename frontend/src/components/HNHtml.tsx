@@ -67,7 +67,7 @@ function renderLink(
   if (!target) return <Fragment key={key}>{children}</Fragment>;
   if ('internal' in target) {
     return (
-      <Link key={key} href={target.internal} className={styles.link}>
+      <Link key={key} href={target.internal} prefetch={false} className={styles.link}>
         {children}
       </Link>
     );

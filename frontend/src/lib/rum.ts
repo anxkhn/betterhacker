@@ -10,6 +10,8 @@ type BucketTuple = [number, number, number, number, number, number];
 
 const VIEWPORTS: readonly RumViewport[] = ['mobile', 'tablet', 'desktop'];
 const SOURCES: readonly RumSource[] = ['agent', 'backstop', 'derived'];
+const SAMPLE_RATE = 0.05;
+const BOT_UA_RE = /bot|crawl|spider|headless|preview|lighthouse|uptime/i;
 
 function emptyBuckets(): Record<RumViewport, Record<RumSource, BucketTuple>> {
   return {
@@ -23,6 +25,32 @@ let buckets = emptyBuckets();
 let pendingEvents = 0;
 let sessionReported = false;
 let listenersAttached = false;
+let sessionSampled: boolean | null = null;
+
+function isSampledSession(): boolean {
+  if (sessionSampled !== null) return sessionSampled;
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    sessionSampled = false;
+    return false;
+  }
+  if (navigator.webdriver || !navigator.userAgent || BOT_UA_RE.test(navigator.userAgent)) {
+    sessionSampled = false;
+    return false;
+  }
+  try {
+    const stored = sessionStorage.getItem('bh:rum:sample');
+    if (stored === '1' || stored === '0') {
+      sessionSampled = stored === '1';
+      return sessionSampled;
+    }
+    sessionSampled = Math.random() < SAMPLE_RATE;
+    sessionStorage.setItem('bh:rum:sample', sessionSampled ? '1' : '0');
+    return sessionSampled;
+  } catch {
+    sessionSampled = Math.random() < SAMPLE_RATE;
+    return sessionSampled;
+  }
+}
 
 function currentViewport(): RumViewport {
   if (typeof window === 'undefined') return 'desktop';
@@ -104,6 +132,7 @@ function ensureListeners(): void {
 }
 
 export function recordPreviewLoad(source: RumSource, elapsedMs: number): void {
+  if (!isSampledSession()) return;
   ensureListeners();
   const ms = Math.max(0, Math.min(10_000, Math.round(elapsedMs)));
   const t = buckets[currentViewport()][source];
@@ -113,12 +142,11 @@ export function recordPreviewLoad(source: RumSource, elapsedMs: number): void {
   else t[3]++;
   t[5] += ms;
   pendingEvents++;
-  if (pendingEvents >= 40) flushRum();
 }
 
 export function recordPreviewError(source: RumSource): void {
+  if (!isSampledSession()) return;
   ensureListeners();
   buckets[currentViewport()][source][4]++;
   pendingEvents++;
-  if (pendingEvents >= 40) flushRum();
 }

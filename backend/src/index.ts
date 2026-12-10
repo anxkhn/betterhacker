@@ -18,7 +18,6 @@ import {
   getKnownStories,
   getShots,
   getTelemetrySummary,
-  getViews,
   lastAgentSeen,
   markFailed,
   markOk,
@@ -30,7 +29,6 @@ import {
   queueStats,
   reclaimExpiredLeases,
   recordRumBatch,
-  recordView,
   staleJobs,
   touchAgent,
   utcDay,
@@ -194,21 +192,6 @@ async function readCapped(request: Request, maxBytes: number): Promise<string | 
   }
   return new TextDecoder().decode(merged);
 }
-const VIEW_PATH_ALLOWLIST = new Set([
-  '/',
-  '/new',
-  '/best',
-  '/ask',
-  '/show',
-  '/jobs',
-  '/item',
-  '/user',
-  '/search',
-  '/from',
-  '/past',
-  '/saved',
-  '/settings',
-]);
 const BOT_UA_RE = /bot|crawl|spider|headless|preview|curl|wget|python|lighthouse|uptime/i;
 
 function corsHeaders(request: Request): Record<string, string> {
@@ -607,101 +590,20 @@ export default {
       }
       const path = normalizedPathname.replace(/^\/betterhacker(?=\/|$)/, '') || '/';
 
-      /* ---- public view counter & on-demand screenshot request ---- */
+      /* ---- retired view counter (analytics handled by Microsoft Clarity) ---- */
 
       if (path === '/views') {
         const cors = corsHeaders(request);
-        if (request.method === 'OPTIONS') {
-          return new Response(null, { status: 204, headers: cors });
-        }
-        if (request.method === 'POST') {
-          const origin = request.headers.get('Origin') ?? '';
-          const ua = (request.headers.get('User-Agent') ?? '').trim();
-          const secFetchSite = request.headers.get('Sec-Fetch-Site');
-          const cfBot =
-            (request as Request & { cf?: { botManagement?: { verifiedBot?: boolean }; verifiedBotCategory?: string } }).cf
-              ?.botManagement?.verifiedBot ||
-            Boolean(
-              (request as Request & { cf?: { verifiedBotCategory?: string } }).cf?.verifiedBotCategory
-            );
-          if (
-            !ALLOWED_ORIGINS.has(origin) ||
-            !secFetchSite ||
-            !ua ||
-            cfBot ||
-            request.headers.has('signature-agent') ||
-            BOT_UA_RE.test(ua)
-          ) {
-            return new Response(null, { status: 204, headers: { ...cors, ...SEC_HEADERS } });
-          }
-          if (env.RL_VIEWS) {
-            const { success } = await env.RL_VIEWS.limit({ key: await clientKey(request, 'views') });
-            if (!success) {
-              return new Response(null, { status: 204, headers: { ...cors, ...SEC_HEADERS } });
-            }
-          }
-          const text = await readCapped(request, 256);
-          if (text !== null) {
-            try {
-              const parsed = JSON.parse(text) as { p?: unknown };
-              const rawPath =
-                typeof parsed.p === 'string' ? parsed.p.replace(/\/+$/, '') || '/' : '';
-              if (VIEW_PATH_ALLOWLIST.has(rawPath)) {
-                ctx.waitUntil(recordView(env.DB, utcDay(), rawPath).catch(() => undefined));
-              }
-            } catch {
-              // Ignore malformed payloads quietly.
-            }
-          }
+        if (request.method === 'OPTIONS' || request.method === 'POST') {
           return new Response(null, { status: 204, headers: { ...cors, ...SEC_HEADERS } });
         }
         if (request.method === 'GET') {
-          const ua = (request.headers.get('User-Agent') ?? '').trim();
-          const cfBot =
-            (request as Request & { cf?: { botManagement?: { verifiedBot?: boolean }; verifiedBotCategory?: string } }).cf
-              ?.botManagement?.verifiedBot ||
-            Boolean(
-              (request as Request & { cf?: { verifiedBotCategory?: string } }).cf?.verifiedBotCategory
-            );
-          if (!ua || cfBot || request.headers.has('signature-agent') || BOT_UA_RE.test(ua)) {
-            return new Response(null, { status: 403, headers: { ...cors, ...SEC_HEADERS } });
-          }
-          const cache = caches.default;
-          const cacheKey = new Request(`${url.origin}/betterhacker/views`, { method: 'GET' });
-          const cached = await cache.match(cacheKey);
-          if (cached) {
-            const headers = new Headers(cached.headers);
-            for (const [k, v] of Object.entries(cors)) headers.set(k, v);
-            headers.set('X-Content-Type-Options', 'nosniff');
-            return new Response(cached.body, { status: cached.status, headers });
-          }
-          if (env.RL_READ) {
-            const { success } = await env.RL_READ.limit({ key: await clientKey(request, 'read') });
-            if (!success) {
-              return new Response(null, {
-                status: 429,
-                headers: { ...cors, ...SEC_HEADERS, 'Retry-After': '60' },
-              });
-            }
-          }
-          const counts = await getViews(env.DB, utcDay());
-          const payload = JSON.stringify(counts);
-          const cacheable = new Response(payload, {
-            status: 200,
+          return new Response(null, {
+            status: 410,
             headers: {
-              'Content-Type': 'application/json',
-              'Cache-Control': 'public, max-age=300, s-maxage=300',
-              'X-Content-Type-Options': 'nosniff',
-            },
-          });
-          ctx.waitUntil(cache.put(cacheKey, cacheable.clone()));
-          return new Response(payload, {
-            status: 200,
-            headers: {
-              'Content-Type': 'application/json',
-              'Cache-Control': 'public, max-age=300, s-maxage=300',
-              'X-Content-Type-Options': 'nosniff',
               ...cors,
+              'X-Content-Type-Options': 'nosniff',
+              'Cache-Control': 'public, max-age=3600, s-maxage=3600',
             },
           });
         }
