@@ -10,7 +10,7 @@ flowchart TB
   HN[Hacker News Firebase API]
   CDN[Cloudflare R2 + Custom Domain<br/>cdn.anaskhan.me/betterhacker]
   Worker[Cloudflare Worker<br/>betterhacker-screenshot-worker]
-  D1[(Cloudflare D1<br/>shots, stories, budget, agents, views, rum_daily)]
+  D1[(Cloudflare D1<br/>shots, stories, budget, agents, rum_daily)]
   CFBrowser[Cloudflare Browser Rendering<br/>110% zoom, PREPARE_SCRIPT, CMP/ad block, fallback cards]
   Azure[Azure Hermes Worker Agent<br/>Chromium + uBOL + 1Hosts Xtra + 110% native zoom]
 
@@ -85,7 +85,7 @@ sequenceDiagram
 - **Rate limits (`wrangler.jsonc`)**: Cloudflare Workers `ratelimits` bindings keyed by SHA-256 hashed `cf-connecting-ip` — `RL_REQUEST` (`10/60s` on `POST /jobs/request`), `RL_VIEWS` (`10/60s` on `POST /telemetry`), and `RL_READ` (`20/60s` on public `GET /status`). Observability uses `head_sampling_rate: 0.05` (5%).
 - **No info leaks**: `GET /` returns `404`; `workers_dev` is disabled so all public traffic enters through `api.anaskhan.me` and `anaskhan.me` WAF; unauthenticated `GET /status` returns minimal 30s-cached `{ ok, day }`; full `/status` and `/telemetry` require `Authorization: Bearer <AGENT_TOKEN>`.
 - **Pageview analytics**: Handled by Microsoft Clarity (`zl7ga2kg2h`) with zero Worker or D1 calls on page load. `/views` is retired (`POST` -> `204`, `GET` -> `410` cached 1h) so legacy cached tabs never hit D1.
-- **Sampled preview RUM telemetry (`rum_daily`)**: 5% of human browser sessions (selected once in `sessionStorage`, skipping `navigator.webdriver` and bot UAs) measure desktop hover-to-load latency (`performance.now()`) and mobile thumbnail load latency (`PerformanceResourceTiming`), bucketed by `(viewport, source)` and flushed once on `visibilitychange`/`pagehide` to `POST /telemetry`. Authenticated `GET /telemetry` returns 7-day sessions, `shotsBySource`, `instantPct`, `smoothPct`, `errorPct`, `meanMs`, and `p50`/`p95`/`p99` bucket estimates.
+- **Sampled preview RUM telemetry (`rum_daily`)**: 5% of human browser sessions (selected once in `sessionStorage`, skipping `navigator.webdriver` and bot UAs) measure desktop hover-to-load latency (`performance.now()`) and mobile thumbnail load latency (`PerformanceResourceTiming`), bucketed by `(viewport, source)` and flushed on `visibilitychange`/`pagehide` (and every 40 events to stay within the 40-event payload cap) to `POST /telemetry`. Authenticated `GET /telemetry` returns 7-day sessions, `shotsBySource`, `instantPct`, `smoothPct`, `errorPct`, `meanMs`, and `p50`/`p95`/`p99` bucket estimates.
 
 ## Simulation summary (300 × 24h Monte Carlo trials + live CDN samples)
 

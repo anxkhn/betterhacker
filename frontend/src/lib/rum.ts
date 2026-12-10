@@ -142,6 +142,7 @@ export function recordPreviewLoad(source: RumSource, elapsedMs: number): void {
   else t[3]++;
   t[5] += ms;
   pendingEvents++;
+  if (pendingEvents >= 40) flushRum();
 }
 
 export function recordPreviewError(source: RumSource): void {
@@ -149,4 +150,5 @@ export function recordPreviewError(source: RumSource): void {
   ensureListeners();
   buckets[currentViewport()][source][4]++;
   pendingEvents++;
+  if (pendingEvents >= 40) flushRum();
 }

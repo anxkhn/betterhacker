@@ -93,7 +93,7 @@ function tuning(env: Env): Tuning {
       10
     ),
     maxAttempts: Number.parseInt(env.MAX_ATTEMPTS ?? '3', 10),
-    agentAliveSec: Number.parseInt(env.AGENT_ALIVE_SEC ?? '100', 10),
+    agentAliveSec: Number.parseInt(env.AGENT_ALIVE_SEC ?? '180', 10),
     backstopDelaySec: Number.parseInt(env.BACKSTOP_DELAY_SEC ?? '30', 10),
     backstopStuckSec: Number.parseInt(env.BACKSTOP_STUCK_SEC ?? '300', 10),
   };

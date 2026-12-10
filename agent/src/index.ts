@@ -100,10 +100,11 @@ async function claim(max: number): Promise<Job[]> {
   return body.jobs ?? [];
 }
 
-async function complete(job: Job, image: Buffer): Promise<void> {
-  const res = await fetch(
-    `${WORKER_URL}/jobs/complete?key=${encodeURIComponent(job.urlKey)}&skipRepublish=1`,
-    {
+async function complete(job: Job, image: Buffer, skipRepublish: boolean): Promise<void> {
+  const qs = skipRepublish
+    ? `key=${encodeURIComponent(job.urlKey)}&skipRepublish=1`
+    : `key=${encodeURIComponent(job.urlKey)}`;
+  const res = await fetch(`${WORKER_URL}/jobs/complete?${qs}`, {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'image/webp' },
       body: new Uint8Array(image.buffer, image.byteOffset, image.byteLength),
@@ -139,7 +140,7 @@ async function reportFailure(job: Job, error: string): Promise<void> {
   }).catch(() => undefined);
 }
 
-async function processJob(job: Job): Promise<boolean> {
+async function processJob(job: Job, skipRepublish: boolean): Promise<boolean> {
   const started = Date.now();
   let image: Buffer;
   try {
@@ -162,7 +163,7 @@ async function processJob(job: Job): Promise<boolean> {
     return false;
   }
   try {
-    await complete(job, image);
+    await complete(job, image, skipRepublish);
     console.log(
       `ok    ${job.urlKey}  ${(image.byteLength / 1024).toFixed(0)}KB  ${Date.now() - started}ms  ${job.url}`
     );
@@ -179,15 +180,16 @@ async function processJob(job: Job): Promise<boolean> {
 async function tick(): Promise<number> {
   const jobs = await claim(CONCURRENCY);
   if (jobs.length === 0) return 0;
+  const batchPublish = jobs.length > 1;
   // Already bounded: the Worker leases at most CONCURRENCY jobs.
   const tasks = jobs.map((job) => {
-    const task = processJob(job);
+    const task = processJob(job, batchPublish);
     inFlight.add(task);
     task.finally(() => inFlight.delete(task));
     return task;
   });
   const results = await Promise.all(tasks);
-  if (results.some(Boolean)) {
+  if (batchPublish && results.some(Boolean)) {
     await publishTopFeed().catch((err) => {
       console.warn(`publish-feeds error: ${err instanceof Error ? err.message : String(err)}`);
     });
