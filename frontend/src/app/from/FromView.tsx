@@ -236,7 +236,7 @@ export default function FromView() {
                       {entry.title || `Item #${entry.id}`}
                     </a>
                   ) : (
-                    <Link href={`/item?id=${entry.id}`} className={styles.title}>
+                    <Link href={`/item?id=${entry.id}`} prefetch={false} className={styles.title}>
                       {entry.title || `Item #${entry.id}`}
                     </Link>
                   )}
@@ -271,7 +271,7 @@ export default function FromView() {
                     </span>
                   )}
                   <span className={styles.sep} aria-hidden="true">·</span>
-                  <Link href={`/item?id=${entry.id}`} className={styles.metaLink}>
+                  <Link href={`/item?id=${entry.id}`} prefetch={false} className={styles.metaLink}>
                     {typeof entry.commentsCount === 'number'
                       ? `${entry.commentsCount} ${entry.commentsCount === 1 ? 'comment' : 'comments'}`
                       : 'discussion'}

@@ -87,7 +87,7 @@ drains whatever the backstop did not get to.
 | `AGENT_ID` | `hostname-pid` | Identifies the lease holder in D1 |
 | `CONCURRENCY` | `4` | Jobs leased and rendered in parallel |
 | `BUSY_POLL_MS` | `500` | Delay after a batch with work |
-| `IDLE_POLL_MS` | `5000` | Delay after an empty poll |
+| `IDLE_POLL_MS` | `60000` | Delay after an empty poll |
 | `BROWSER_IDLE_MS` | `120000` | Close Chrome after this long with no work |
 
 `CONCURRENCY` is capped server-side at 12. On a 10-core machine 4-6 is a good

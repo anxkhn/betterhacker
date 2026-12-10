@@ -10,40 +10,52 @@ flowchart TB
   HN[Hacker News Firebase API]
   CDN[Cloudflare R2 + Custom Domain<br/>cdn.anaskhan.me/betterhacker]
   Worker[Cloudflare Worker<br/>betterhacker-screenshot-worker]
-  D1[(Cloudflare D1<br/>shots, stories, budget, agents, views, rum_daily)]
+  D1[(Cloudflare D1<br/>shots, stories, budget, agents, rum_daily)]
   CFBrowser[Cloudflare Browser Rendering<br/>110% zoom, PREPARE_SCRIPT, CMP/ad block, fallback cards]
   Azure[Azure Hermes Worker Agent<br/>Chromium + uBOL + 1Hosts Xtra + 110% native zoom]
 
   User -->|GET stories.json, feeds/*.json, shots/*.webp?v=...| CDN
-  User -->|GET/POST /views & POST /telemetry| Worker
+  User -->|POST /telemetry (5% sampled on pagehide)| Worker
   User -->|POST /jobs/request on 404| Worker
 
-  Worker -->|1-min cron: top + rotating tabs| HN
-  Worker <-->|queue leases, views, RUM, 7-day TTL| D1
+  Worker -->|3-min cron: top + rotating tabs| HN
+  Worker <-->|queue leases, RUM, 7-day TTL| D1
   Worker -->|PUT betterhacker/stories.json & feeds/*.json| CDN
 
-  Azure -->|POST /jobs/claim every 5s| Worker
-  Azure -->|POST /jobs/complete WebP| Worker
+  Azure -->|POST /jobs/claim (60s idle, 500ms busy)| Worker
+  Azure -->|POST /jobs/complete?skipRepublish=1 + batch /jobs/publish-feeds| Worker
   Worker -->|PUT betterhacker/shots/<key>.webp| CDN
 
-  Worker -.->|failover when Azure offline > 45s or stuck| CFBrowser
+  Worker -.->|failover when Azure offline > 180s or stuck| CFBrowser
   CFBrowser -.->|PUT betterhacker/shots/<key>.webp| CDN
 ```
+
+## Cloudflare Free-tier service placement
+
+| Layer | Cloudflare service | Why it fits here |
+|---|---|---|
+| Static Next.js reader | **Cloudflare Pages** (`labs.anaskhan.me/betterhacker/`) | Unlimited static requests and bandwidth; `<Link prefetch={false}>` on `/item`, `/user`, and `/from` avoids speculative RSC bursts. |
+| Feed JSON & WebP previews | **Cloudflare R2 + Custom Domain** (`cdn.anaskhan.me/betterhacker/`) | 10 GB storage, 1M Class A / 10M Class B ops/mo, and unlimited edge-cached reads without touching Worker quota. |
+| Screenshot queue, cron & failover | **Cloudflare Worker + D1** (`betterhacker-screenshot-worker`, behind `api-anaskhan-me`) | 100k shared Worker req/day and 100k D1 writes/day; reserved for the 3-min cron, 60s idle agent polling, 5% sampled RUM, and rare 404 repairs. `workers_dev` is disabled so all traffic passes `anaskhan.me` WAF. |
+| Primary rendering | **Azure Hermes agent** (`betterhacker-worker-agent.service`) | Free unlimited Chromium + uBOL + 1Hosts rendering; batches feed republishing (`skipRepublish=1` + one `/jobs/publish-feeds` per tick). |
+| Failover rendering | **Cloudflare Browser Run** (Quick Actions) | 10 min/day Free allowance (capped at 540s/day); spends 0 ms while Azure Hermes is healthy. |
+| Pageviews & session analytics | **Microsoft Clarity** (`zl7ga2kg2h`) | Zero Worker or D1 cost per visitor; replaces the retired `/views` D1 counter. |
+| Edge bot & abuse protection | **Cloudflare WAF + Rate Limiting** (`anaskhan.me`) | Blocks bots at 0 Worker cost on metered APIs and dynamic `/betterhacker/*` subroutes while leaving `/betterhacker/` and `/betterhacker/llms.txt` open to search/AI crawlers. |
 
 ## Active-passive failover and circuit breaker
 
 ```mermaid
 stateDiagram-v2
   [*] --> AzurePrimary
-  AzurePrimary --> CloudflareBackstop: No heartbeat > 45s OR 3 infra failures pause claims 130s
+  AzurePrimary --> CloudflareBackstop: No heartbeat > 180s OR 3 infra failures pause claims 510s
   CloudflareBackstop --> AzurePrimary: Azure resumes /jobs/claim & uploads cleanly
   AzurePrimary --> AzurePrimary: Renders at 110% native zoom + uBOL + 1Hosts (free)
   CloudflareBackstop --> CloudflareBackstop: Preflight PDF/WAF cards + 110% Quick Action (budgeted)
 ```
 
-- **Primary (Azure Hermes)**: Runs `betterhacker-worker-agent.service` exclusively (local `betterhacker-capture.timer` is disabled to prevent duplicate rendering). Polls `/jobs/claim` every 5 seconds (`AGENT_ALIVE_SEC = 45`). Renders with Chromium + uBlock Origin Lite (level 3 + annoyances) + 1Hosts Xtra + `prepareCapture` (`scrollTo({ behavior: 'instant' })`) + native 110% full-page zoom (`chrome.tabs.setZoom(tab.id, 1.1)` -> `1164×655` CSS viewport scaled to `1280×720` WebP).
-- **Circuit breaker**: If 3 consecutive jobs fail with a browser or extension launch error, Azure Hermes pauses claiming for 130 seconds without reporting per-URL failures, letting `AGENT_ALIVE_SEC` expire cleanly so Cloudflare's 1-minute cron observes the outage and takes over with zero tombstoned URLs.
-- **Backup (Cloudflare Worker)**: When Azure is offline for > 45s (or a job is stuck > 300s), the Worker runs a free `fetch()` preflight (manual 5-hop redirect validation, 256 KB bounded body read only when a fallback card needs OG metadata) to catch PDFs, 403/429/503, WAF challenges, and X.com/LinkedIn walls (rendering clean fallback cards via `quickAction('screenshot', { html })`). Normal pages render via `quickAction('screenshot')` at `1164×655` @ `deviceScaleFactor: 1.1` (110% full-page zoom parity), `rejectResourceTypes`, curated ad/CMP `rejectRequestPattern`, `addStyleTag`, and `PREPARE_SCRIPT` via `addScriptTag`.
+- **Primary (Azure Hermes)**: Runs `betterhacker-worker-agent.service` exclusively (local `betterhacker-capture.timer` is disabled to prevent duplicate rendering). Polls `/jobs/claim` every 60 seconds when idle (`IDLE_POLL_MS = 60000`, `AGENT_ALIVE_SEC = 180`) and every 500ms while draining a batch (`BUSY_POLL_MS = 500`), uploading with `skipRepublish=1` and triggering a single `POST /jobs/publish-feeds` per batch. Renders with Chromium + uBlock Origin Lite (level 3 + annoyances) + 1Hosts Xtra + `prepareCapture` (`scrollTo({ behavior: 'instant' })`) + native 110% full-page zoom (`chrome.tabs.setZoom(tab.id, 1.1)` -> `1164×655` CSS viewport scaled to `1280×720` WebP).
+- **Circuit breaker**: If 3 consecutive jobs fail with a browser or extension launch error, Azure Hermes pauses claiming for 510 seconds without reporting per-URL failures, letting `AGENT_ALIVE_SEC` (180s) + lease (120s) + 3-minute cron (180s) expire cleanly so Cloudflare takes over with zero tombstoned URLs.
+- **Backup (Cloudflare Worker)**: When Azure is offline for > 180s (or a job is stuck > 300s), the Worker runs a free `fetch()` preflight (manual 5-hop redirect validation, 256 KB bounded body read only when a fallback card needs OG metadata) to catch PDFs, 403/429/503, WAF challenges, and X.com/LinkedIn walls (rendering clean fallback cards via `quickAction('screenshot', { html })`). Normal pages render via `quickAction('screenshot')` at `1164×655` @ `deviceScaleFactor: 1.1` (110% full-page zoom parity), `rejectResourceTypes`, curated ad/CMP `rejectRequestPattern`, `addStyleTag`, and `PREPARE_SCRIPT` via `addScriptTag`.
 
 ## CDN caching, 7-day recycling, and on-demand queue
 
@@ -70,10 +82,10 @@ sequenceDiagram
 
 ## Security, rate limiting, and privacy-respecting telemetry
 
-- **Rate limits (`wrangler.jsonc`)**: Cloudflare Workers `ratelimits` bindings keyed by SHA-256 hashed `cf-connecting-ip` — `RL_REQUEST` (`10/60s` on `POST /jobs/request`), `RL_VIEWS` (`30/60s` on `POST /views` and `POST /telemetry`), and `RL_READ` (`60/60s` on public `GET /status` and cache-miss `GET /views`).
-- **No info leaks**: `GET /` returns `404`; unauthenticated `GET /status` returns minimal 30s-cached `{ ok, day }`; full `/status` and `/telemetry` require `Authorization: Bearer <AGENT_TOKEN>`.
-- **D1 view counter (`views_daily`, `views_total`)**: Fired once per route per browser session via `navigator.sendBeacon` (`text/plain`, with `fetch` fallback), filtered by Origin/`Sec-Fetch-Site`/bot UA, written in `ctx.waitUntil()`, and edge-cached for 5 minutes on `GET /views`.
-- **First-party RUM smoothness telemetry (`rum_daily`)**: Measures desktop hover-to-load latency (`performance.now()`) and mobile inline/compact thumbnail load latency (`PerformanceResourceTiming`), bucketed at observation time by `(viewport, source)` into `<32ms` (instant), `32–149ms` (fast), `150–399ms` (noticeable), `>=400ms` (slow), and `err`. Flushed once on `visibilitychange`/`pagehide` (or every 40 events) to `POST /telemetry` (1 KB cap, cumulative `<= 40` events/request, bucket-consistent `sumMs` bounds). Authenticated `GET /telemetry` returns 7-day sessions, `shotsBySource`, `instantPct`, `smoothPct`, `errorPct`, `meanMs`, and `p50`/`p95`/`p99` bucket estimates.
+- **Rate limits (`wrangler.jsonc`)**: Cloudflare Workers `ratelimits` bindings keyed by SHA-256 hashed `cf-connecting-ip` — `RL_REQUEST` (`10/60s` on `POST /jobs/request`), `RL_VIEWS` (`10/60s` on `POST /telemetry`), and `RL_READ` (`20/60s` on public `GET /status`). Observability uses `head_sampling_rate: 0.05` (5%).
+- **No info leaks**: `GET /` returns `404`; `workers_dev` is disabled so all public traffic enters through `api.anaskhan.me` and `anaskhan.me` WAF; unauthenticated `GET /status` returns minimal 30s-cached `{ ok, day }`; full `/status` and `/telemetry` require `Authorization: Bearer <AGENT_TOKEN>`.
+- **Pageview analytics**: Handled by Microsoft Clarity (`zl7ga2kg2h`) with zero Worker or D1 calls on page load. `/views` is retired (`POST` -> `204`, `GET` -> `410` cached 1h) so legacy cached tabs never hit D1.
+- **Sampled preview RUM telemetry (`rum_daily`)**: 5% of human browser sessions (selected once in `sessionStorage`, skipping `navigator.webdriver` and bot UAs) measure desktop hover-to-load latency (`performance.now()`) and mobile thumbnail load latency (`PerformanceResourceTiming`), bucketed by `(viewport, source)` and flushed on `visibilitychange`/`pagehide` (and every 40 events to stay within the 40-event payload cap) to `POST /telemetry`. Authenticated `GET /telemetry` returns 7-day sessions, `shotsBySource`, `instantPct`, `smoothPct`, `errorPct`, `meanMs`, and `p50`/`p95`/`p99` bucket estimates.
 
 ## Simulation summary (300 × 24h Monte Carlo trials + live CDN samples)
 

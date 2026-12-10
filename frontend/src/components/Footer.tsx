@@ -5,7 +5,6 @@ import styles from './Footer.module.css';
 import { clarityEvent } from '@/lib/clarity';
 import KeyboardShortcutsDialog from './KeyboardShortcutsDialog';
 import { useGlobalKeyboardShortcuts } from '@/hooks/useFeedKeyboardNav';
-import { useViewCount } from '@/hooks/useViewCount';
 
 const LINKS = [
   { label: 'Guidelines', href: 'https://news.ycombinator.com/newsguidelines.html' },
@@ -21,7 +20,6 @@ const LINKS = [
 export default function Footer() {
   const router = useRouter();
   const { helpOpen, setHelpOpen } = useGlobalKeyboardShortcuts();
-  const viewCounts = useViewCount();
 
   const handleSearch = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -99,15 +97,6 @@ export default function Footer() {
           >
             shortcuts (?)
           </button>
-          {viewCounts && viewCounts.total > 0 && (
-            <span
-              className={styles.link}
-              style={{ opacity: 0.65, cursor: 'default', fontVariantNumeric: 'tabular-nums' }}
-              title="Total site views tracked via Cloudflare D1"
-            >
-              {viewCounts.total.toLocaleString()} views · {viewCounts.today.toLocaleString()} today
-            </span>
-          )}
         </div>
       </div>
       <KeyboardShortcutsDialog

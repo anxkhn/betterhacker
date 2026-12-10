@@ -31,9 +31,9 @@
 		//
 		// AGENT_ALIVE_SEC: an agent that polled within this window owns the
 		// queue and the backstop stays completely out of the way. Idle polls
-		// throttle D1 heartbeat writes to AGENT_ALIVE_SEC / 2 (50s), so 100s
-		// leaves headroom for 15s idle polling and jitter while keeping failover fast.
-		"AGENT_ALIVE_SEC": "100",
+		// throttle D1 heartbeat writes to AGENT_ALIVE_SEC / 2 (60s cap), so 180s
+		// leaves 3x headroom for 60s idle polling and jitter while keeping failover reliable.
+		"AGENT_ALIVE_SEC": "180",
 		// No agent online: how long a job waits before the backstop takes it.
 		// Short, because nothing else is coming.
 		"BACKSTOP_DELAY_SEC": "30",

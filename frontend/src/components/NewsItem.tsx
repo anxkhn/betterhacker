@@ -200,6 +200,7 @@ function NewsItemComponent({
           {domain !== 'news.ycombinator.com' ? (
             <Link
               href={`/from?site=${encodeURIComponent(domain)}`}
+              prefetch={false}
               className={styles.domainLink}
               onClick={() => clarityEvent('domain_filter_open')}
             >
@@ -220,6 +221,7 @@ function NewsItemComponent({
             by{' '}
             <Link
               href={userUrl}
+              prefetch={false}
               className={styles.metaLink}
               onClick={() => clarityEvent('user_profile_open')}
             >
@@ -231,6 +233,7 @@ function NewsItemComponent({
           <span className={styles.metaSep} aria-hidden="true">·</span>
           <Link
             href={commentsUrl}
+            prefetch={false}
             className={styles.metaLink}
             onClick={() => {
               onMarkRead?.(item.id);

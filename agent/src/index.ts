@@ -19,7 +19,7 @@ const AGENT_TOKEN = process.env.AGENT_TOKEN ?? '';
 const AGENT_ID = process.env.AGENT_ID ?? `${hostname()}-${process.pid}`;
 const CONCURRENCY = Number.parseInt(process.env.CONCURRENCY ?? '4', 10);
 const BUSY_POLL_MS = Number.parseInt(process.env.BUSY_POLL_MS ?? '500', 10);
-const IDLE_POLL_MS = Number.parseInt(process.env.IDLE_POLL_MS ?? '25000', 10);
+const IDLE_POLL_MS = Number.parseInt(process.env.IDLE_POLL_MS ?? '60000', 10);
 const ERROR_BACKOFF_BASE_MS = 5000;
 const BROWSER_IDLE_MS = Number.parseInt(process.env.BROWSER_IDLE_MS ?? '120000', 10);
 const RUN_ONCE = process.argv.includes('--once');
@@ -63,9 +63,9 @@ let running = true;
 let consecutiveErrors = 0;
 let consecutiveInfraFailures = 0;
 const INFRA_BREAKER_THRESHOLD = 3;
-// Must exceed AGENT_ALIVE_SEC (100s) + LEASE_SEC (120s) + CRON_INTERVAL_SEC (180s)
+// Must exceed AGENT_ALIVE_SEC (180s) + LEASE_SEC (120s) + CRON_INTERVAL_SEC (180s)
 // so at least one cron tick observes the agent offline and lets the backstop run.
-const INFRA_BREAKER_PAUSE_MS = 390_000;
+const INFRA_BREAKER_PAUSE_MS = 510_000;
 const inFlight = new Set<Promise<boolean>>();
 let wakeSleep: (() => void) | undefined;
 
@@ -100,10 +100,11 @@ async function claim(max: number): Promise<Job[]> {
   return body.jobs ?? [];
 }
 
-async function complete(job: Job, image: Buffer): Promise<void> {
-  const res = await fetch(
-    `${WORKER_URL}/jobs/complete?key=${encodeURIComponent(job.urlKey)}`,
-    {
+async function complete(job: Job, image: Buffer, skipRepublish: boolean): Promise<void> {
+  const qs = skipRepublish
+    ? `key=${encodeURIComponent(job.urlKey)}&skipRepublish=1`
+    : `key=${encodeURIComponent(job.urlKey)}`;
+  const res = await fetch(`${WORKER_URL}/jobs/complete?${qs}`, {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'image/webp' },
       body: new Uint8Array(image.buffer, image.byteOffset, image.byteLength),
@@ -116,6 +117,20 @@ async function complete(job: Job, image: Buffer): Promise<void> {
   await res.body?.cancel().catch(() => undefined);
 }
 
+async function publishTopFeed(): Promise<void> {
+  const res = await fetch(`${WORKER_URL}/jobs/publish-feeds`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ feed: 'top' }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) {
+    console.warn(`publish-feeds ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  } else {
+    await res.body?.cancel().catch(() => undefined);
+  }
+}
+
 async function reportFailure(job: Job, error: string): Promise<void> {
   await fetch(`${WORKER_URL}/jobs/fail`, {
     method: 'POST',
@@ -125,7 +140,7 @@ async function reportFailure(job: Job, error: string): Promise<void> {
   }).catch(() => undefined);
 }
 
-async function processJob(job: Job): Promise<boolean> {
+async function processJob(job: Job, skipRepublish: boolean): Promise<boolean> {
   const started = Date.now();
   let image: Buffer;
   try {
@@ -148,7 +163,7 @@ async function processJob(job: Job): Promise<boolean> {
     return false;
   }
   try {
-    await complete(job, image);
+    await complete(job, image, skipRepublish);
     console.log(
       `ok    ${job.urlKey}  ${(image.byteLength / 1024).toFixed(0)}KB  ${Date.now() - started}ms  ${job.url}`
     );
@@ -165,14 +180,20 @@ async function processJob(job: Job): Promise<boolean> {
 async function tick(): Promise<number> {
   const jobs = await claim(CONCURRENCY);
   if (jobs.length === 0) return 0;
+  const batchPublish = jobs.length > 1;
   // Already bounded: the Worker leases at most CONCURRENCY jobs.
   const tasks = jobs.map((job) => {
-    const task = processJob(job);
+    const task = processJob(job, batchPublish);
     inFlight.add(task);
     task.finally(() => inFlight.delete(task));
     return task;
   });
-  await Promise.all(tasks);
+  const results = await Promise.all(tasks);
+  if (batchPublish && results.some(Boolean)) {
+    await publishTopFeed().catch((err) => {
+      console.warn(`publish-feeds error: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
   return jobs.length;
 }
 
