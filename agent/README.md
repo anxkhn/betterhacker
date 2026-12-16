@@ -1,9 +1,7 @@
 # BetterHacker render agent
 
-Claims screenshot jobs from the Worker and renders them with the Chrome already
-installed on this machine. While it runs, the Worker spends **zero** metered
-browser time. When it stops, the Worker's Browser Run backstop takes over after
-`BACKSTOP_DELAY_SEC` so the site never goes stale.
+Claims screenshot jobs from the Worker, renders them with Chromium and uploads
+the results. Cloudflare Browser Run covers outages within its daily budget.
 
 Measured on an M5 MacBook: **6 concurrent real sites in ~4.2s**, roughly 1.4
 screenshots/second. Cloudflare's entire free daily allowance is about 150-200
@@ -22,23 +20,29 @@ Neither is sufficient alone. Together they cover everything at $0.
 ## Requirements
 
 - Node.js 22+ (uses `--experimental-strip-types`, so there is **no build step**)
-- Google Chrome installed in `/Applications`
-
-Playwright is used as the driver but its bundled browsers are **not** downloaded.
-`channel: 'chrome'` drives your existing Chrome install, which keeps `npm install`
-small and the browser current.
+- Full Chromium with extension support. The systemd service uses a private
+  Playwright installation rather than a path to a revision in a shared cache.
 
 ## Setup
 
 ```bash
 cd agent
-npm install
-
+npm ci
+bash scripts/install-blocker.sh
 cp .env.example .env
+printf '\nPLAYWRIGHT_BROWSERS_PATH="%s/.runtime/browsers"\n' "$PWD" >> .env
+node --env-file=.env scripts/ensure-browser.mjs
 # Set WORKER_URL and AGENT_TOKEN.
 # AGENT_TOKEN must match the Worker secret:
 #   cd ../backend && npx wrangler secret put AGENT_TOKEN
 ```
+
+For the systemd unit, set the working directory and browser path to the actual
+checkout, and use the same Node executable for `ExecStartPre` and `ExecStart`.
+Keep `PLAYWRIGHT_BROWSERS_PATH` out of the systemd environment files so they
+do not override the unit's writable browser directory.
+The service checks Chromium before leasing work. If the binary disappears,
+systemd restarts the agent and reinstalls the browser. Keep `.runtime` writable.
 
 ## Run
 
@@ -54,7 +58,7 @@ Output:
 
 ```
 BetterHacker agent "anx-mbp-4821" -> https://api.anaskhan.me/betterhacker
-concurrency=4 channel=chrome
+concurrency=4 channel=chromium
 ok    a1b2c3d4e5f6a7b8c9d0  62KB  1840ms  https://example.com/post
 fail  0f1e2d3c4b5a69788796  8123ms  https://dead.example  net::ERR_NAME_NOT_RESOLVED
 ```
@@ -85,6 +89,7 @@ drains whatever the backstop did not get to.
 | `WORKER_URL` | required | Deployed Worker origin, no trailing slash |
 | `AGENT_TOKEN` | required | Must match the Worker's `AGENT_TOKEN` secret |
 | `AGENT_ID` | `hostname-pid` | Identifies the lease holder in D1 |
+| `PLAYWRIGHT_BROWSERS_PATH` | Playwright cache | Private Chromium directory shared by setup, manual runs and launchd |
 | `CONCURRENCY` | `4` | Jobs leased and rendered in parallel |
 | `BUSY_POLL_MS` | `500` | Delay after a batch with work |
 | `IDLE_POLL_MS` | `60000` | Delay after an empty poll |

@@ -5,17 +5,23 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/betterhacker/agent
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/betterhacker/agent/.runtime/browsers
+Environment=IDLE_POLL_MS=30000
+UnsetEnvironment=BETTERHACKER_CHROMIUM_PATH BETTERHACKER_CHROMIUM_CHANNEL
+ExecStartPre=/usr/bin/env node scripts/ensure-browser.mjs
+TimeoutStartSec=300
 ExecStart=/usr/bin/env node --experimental-strip-types src/index.ts
 EnvironmentFile=-%h/.config/betterhacker-capture.env
 EnvironmentFile=%h/.config/betterhacker-worker-agent.env
 Restart=always
 RestartSec=10
-MemoryMax=1G
+MemoryMax=3G
 CPUQuota=200%
-TasksMax=256
+TasksMax=512
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
+ReadWritePaths=/opt/betterhacker/agent/.runtime
 UMask=0022
 
 [Install]

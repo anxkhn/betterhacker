@@ -3,7 +3,9 @@
  * Images are posted back rather than written to R2 directly, so AGENT_TOKEN is
  * the only credential this machine needs.
  */
+import { access, constants } from 'node:fs/promises';
 import { hostname } from 'node:os';
+import { chromium } from 'playwright';
 import { loadHosts } from './blocker.ts';
 import { publicTarget, startPublicProxy } from './public-proxy.ts';
 import { DEFAULT_RENDER, Renderer } from './render.ts';
@@ -23,6 +25,9 @@ const IDLE_POLL_MS = Number.parseInt(process.env.IDLE_POLL_MS ?? '60000', 10);
 const ERROR_BACKOFF_BASE_MS = 5000;
 const BROWSER_IDLE_MS = Number.parseInt(process.env.BROWSER_IDLE_MS ?? '120000', 10);
 const RUN_ONCE = process.argv.includes('--once');
+const managedBrowser = process.env.PLAYWRIGHT_BROWSERS_PATH &&
+  !process.env.BETTERHACKER_CHROMIUM_PATH && (process.env.BETTERHACKER_CHROMIUM_CHANNEL ?? 'chromium') === 'chromium'
+  ? chromium.executablePath() : undefined;
 
 if (!WORKER_URL || !AGENT_TOKEN) {
   console.error(
@@ -66,7 +71,7 @@ const INFRA_BREAKER_THRESHOLD = 3;
 // Must exceed AGENT_ALIVE_SEC (180s) + LEASE_SEC (120s) + CRON_INTERVAL_SEC (180s)
 // so at least one cron tick observes the agent offline and lets the backstop run.
 const INFRA_BREAKER_PAUSE_MS = 510_000;
-const inFlight = new Set<Promise<boolean>>();
+const inFlight = new Set<Promise<void>>();
 let wakeSleep: (() => void) | undefined;
 
 function isInfraFailure(message: string): boolean {
@@ -100,10 +105,9 @@ async function claim(max: number): Promise<Job[]> {
   return body.jobs ?? [];
 }
 
-async function complete(job: Job, image: Buffer, skipRepublish: boolean): Promise<void> {
-  const qs = skipRepublish
-    ? `key=${encodeURIComponent(job.urlKey)}&skipRepublish=1`
-    : `key=${encodeURIComponent(job.urlKey)}`;
+async function complete(job: Job, image: Buffer): Promise<void> {
+  // The scheduled publisher coalesces uploads, even during large backfills.
+  const qs = `key=${encodeURIComponent(job.urlKey)}&skipRepublish=1`;
   const res = await fetch(`${WORKER_URL}/jobs/complete?${qs}`, {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'image/webp' },
@@ -117,20 +121,6 @@ async function complete(job: Job, image: Buffer, skipRepublish: boolean): Promis
   await res.body?.cancel().catch(() => undefined);
 }
 
-async function publishTopFeed(): Promise<void> {
-  const res = await fetch(`${WORKER_URL}/jobs/publish-feeds`, {
-    method: 'POST',
-    headers: { ...authHeaders, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ feed: 'top' }),
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!res.ok) {
-    console.warn(`publish-feeds ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  } else {
-    await res.body?.cancel().catch(() => undefined);
-  }
-}
-
 async function reportFailure(job: Job, error: string): Promise<void> {
   await fetch(`${WORKER_URL}/jobs/fail`, {
     method: 'POST',
@@ -140,7 +130,7 @@ async function reportFailure(job: Job, error: string): Promise<void> {
   }).catch(() => undefined);
 }
 
-async function processJob(job: Job, skipRepublish: boolean): Promise<boolean> {
+async function processJob(job: Job): Promise<void> {
   const started = Date.now();
   let image: Buffer;
   try {
@@ -155,45 +145,37 @@ async function processJob(job: Job, skipRepublish: boolean): Promise<boolean> {
       console.error(
         `infra fail (${consecutiveInfraFailures}/${INFRA_BREAKER_THRESHOLD}) ${job.urlKey} ${message}`
       );
-      return false;
+      return;
     }
     consecutiveInfraFailures = 0;
     await reportFailure(job, message);
     console.warn(`fail  ${job.urlKey}  ${Date.now() - started}ms  ${job.url}  ${message}`);
-    return false;
+    return;
   }
   try {
-    await complete(job, image, skipRepublish);
+    await complete(job, image);
     console.log(
       `ok    ${job.urlKey}  ${(image.byteLength / 1024).toFixed(0)}KB  ${Date.now() - started}ms  ${job.url}`
     );
-    return true;
   } catch (err) {
     // Failing to reach the Worker is our problem, not the URL's: reporting it
     // would burn one of that URL's limited attempts.
     const message = err instanceof Error ? err.message : String(err);
     console.error(`upload failed ${job.urlKey}: ${message}`);
-    return false;
   }
 }
 
 async function tick(): Promise<number> {
   const jobs = await claim(CONCURRENCY);
   if (jobs.length === 0) return 0;
-  const batchPublish = jobs.length > 1;
   // Already bounded: the Worker leases at most CONCURRENCY jobs.
   const tasks = jobs.map((job) => {
-    const task = processJob(job, batchPublish);
+    const task = processJob(job);
     inFlight.add(task);
     task.finally(() => inFlight.delete(task));
     return task;
   });
-  const results = await Promise.all(tasks);
-  if (batchPublish && results.some(Boolean)) {
-    await publishTopFeed().catch((err) => {
-      console.warn(`publish-feeds error: ${err instanceof Error ? err.message : String(err)}`);
-    });
-  }
+  await Promise.all(tasks);
   return jobs.length;
 }
 
@@ -202,6 +184,7 @@ async function main(): Promise<void> {
   console.log(`concurrency=${CONCURRENCY} channel=${DEFAULT_RENDER.channel}`);
 
   if (RUN_ONCE) {
+    if (managedBrowser) await access(managedBrowser, constants.X_OK);
     const n = await tick();
     console.log(`processed ${n} job(s)`);
     await renderer.close();
@@ -210,6 +193,9 @@ async function main(): Promise<void> {
   }
 
   while (running) {
+    // Exit before leasing work if the managed installation disappeared. The
+    // service's ExecStartPre restores Chromium before the next start.
+    if (managedBrowser) await access(managedBrowser, constants.X_OK);
     if (consecutiveInfraFailures >= INFRA_BREAKER_THRESHOLD) {
       console.error(
         `circuit breaker open after ${consecutiveInfraFailures} renderer infra failures; pausing claims for ${INFRA_BREAKER_PAUSE_MS}ms so Cloudflare backstop can take over`

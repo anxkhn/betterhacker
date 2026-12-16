@@ -18,12 +18,12 @@ flowchart TB
   User -->|POST /telemetry (5% sampled on pagehide)| Worker
   User -->|POST /jobs/request on 404| Worker
 
-  Worker -->|3-min cron: top + rotating tabs| HN
+  Worker -->|1-min front page, 3-min Top 500 + rotating tabs| HN
   Worker <-->|queue leases, RUM, 7-day TTL| D1
   Worker -->|PUT betterhacker/stories.json & feeds/*.json| CDN
 
-  Azure -->|POST /jobs/claim (60s idle, 500ms busy)| Worker
-  Azure -->|POST /jobs/complete?skipRepublish=1 + batch /jobs/publish-feeds| Worker
+  Azure -->|POST /jobs/claim (30s idle, 500ms busy)| Worker
+  Azure -->|POST /jobs/complete?skipRepublish=1| Worker
   Worker -->|PUT betterhacker/shots/<key>.webp| CDN
 
   Worker -.->|failover when Azure offline > 180s or stuck| CFBrowser
@@ -36,8 +36,8 @@ flowchart TB
 |---|---|---|
 | Static Next.js reader | **Cloudflare Pages** (`labs.anaskhan.me/betterhacker/`) | Unlimited static requests and bandwidth; `<Link prefetch={false}>` on `/item`, `/user`, and `/from` avoids speculative RSC bursts. |
 | Feed JSON & WebP previews | **Cloudflare R2 + Custom Domain** (`cdn.anaskhan.me/betterhacker/`) | 10 GB storage, 1M Class A / 10M Class B ops/mo, and unlimited edge-cached reads without touching Worker quota. |
-| Screenshot queue, cron & failover | **Cloudflare Worker + D1** (`betterhacker-screenshot-worker`, behind `api-anaskhan-me`) | 100k shared Worker req/day and 100k D1 writes/day; reserved for the 3-min cron, 60s idle agent polling, 5% sampled RUM, and rare 404 repairs. `workers_dev` is disabled so all traffic passes `anaskhan.me` WAF. |
-| Primary rendering | **Azure Hermes agent** (`betterhacker-worker-agent.service`) | Free unlimited Chromium + uBOL + 1Hosts rendering; batches feed republishing (`skipRepublish=1` + one `/jobs/publish-feeds` per tick). |
+| Screenshot queue, cron & failover | **Cloudflare Worker + D1** (`betterhacker-screenshot-worker`, behind `api-anaskhan-me`) | The minute check only fetches unknown front-page stories between full sweeps. `workers_dev` is disabled so all traffic passes `anaskhan.me` WAF. |
+| Primary rendering | **Azure Hermes agent** (`betterhacker-worker-agent.service`) | Chromium + uBOL + 1Hosts rendering. Uploads do not rebuild the feed. |
 | Failover rendering | **Cloudflare Browser Run** (Quick Actions) | 10 min/day Free allowance (capped at 540s/day); spends 0 ms while Azure Hermes is healthy. |
 | Pageviews & session analytics | **Microsoft Clarity** (`zl7ga2kg2h`) | Zero Worker or D1 cost per visitor; replaces the retired `/views` D1 counter. |
 | Edge bot & abuse protection | **Cloudflare WAF + Rate Limiting** (`anaskhan.me`) | Blocks bots at 0 Worker cost on metered APIs and dynamic `/betterhacker/*` subroutes while leaving `/betterhacker/` and `/betterhacker/llms.txt` open to search/AI crawlers. |
@@ -53,11 +53,19 @@ stateDiagram-v2
   CloudflareBackstop --> CloudflareBackstop: Preflight PDF/WAF cards + 110% Quick Action (budgeted)
 ```
 
-- **Primary (Azure Hermes)**: Runs `betterhacker-worker-agent.service` exclusively (local `betterhacker-capture.timer` is disabled to prevent duplicate rendering). Polls `/jobs/claim` every 60 seconds when idle (`IDLE_POLL_MS = 60000`, `AGENT_ALIVE_SEC = 180`) and every 500ms while draining a batch (`BUSY_POLL_MS = 500`), uploading with `skipRepublish=1` and triggering a single `POST /jobs/publish-feeds` per batch. Renders with Chromium + uBlock Origin Lite (level 3 + annoyances) + 1Hosts Xtra + `prepareCapture` (`scrollTo({ behavior: 'instant' })`) + native 110% full-page zoom (`chrome.tabs.setZoom(tab.id, 1.1)` -> `1164×655` CSS viewport scaled to `1280×720` WebP).
+- **Primary (Azure Hermes)**: `betterhacker-worker-agent.service` runs four captures concurrently. It polls every 30 seconds when idle and waits 500ms between busy batches. The standalone `betterhacker-capture.timer` stays disabled.
+- **Browser recovery**: The service installs the Playwright-pinned Chromium under `agent/.runtime/browsers` before starting. If the executable disappears, the agent exits before the next claim. Systemd restores the browser on restart, without using the shared browser cache.
+- **Coverage**: Each full sweep reads the Top 500 ranking and one rotating secondary feed. The free plan fetches at most 40 item records per sweep, reserving up to six for stale front-page metadata. Pending jobs in the first 30, 200 and 500 take priority over other feeds, oldest first within each tier. Leases, retries and completed captures keep their state. Text-only posts have no external screenshot.
 - **Circuit breaker**: If 3 consecutive jobs fail with a browser or extension launch error, Azure Hermes pauses claiming for 510 seconds without reporting per-URL failures, letting `AGENT_ALIVE_SEC` (180s) + lease (120s) + 3-minute cron (180s) expire cleanly so Cloudflare takes over with zero tombstoned URLs.
 - **Backup (Cloudflare Worker)**: When Azure is offline for > 180s (or a job is stuck > 300s), the Worker runs a free `fetch()` preflight (manual 5-hop redirect validation, 256 KB bounded body read only when a fallback card needs OG metadata) to catch PDFs, 403/429/503, WAF challenges, and X.com/LinkedIn walls (rendering clean fallback cards via `quickAction('screenshot', { html })`). Normal pages render via `quickAction('screenshot')` at `1164×655` @ `deviceScaleFactor: 1.1` (110% full-page zoom parity), `rejectResourceTypes`, curated ad/CMP `rejectRequestPattern`, `addStyleTag`, and `PREPARE_SCRIPT` via `addScriptTag`.
 
 ## CDN caching, 7-day recycling, and on-demand queue
+
+Existing D1 deployments need `backend/migrations/0002_top_priority.sql` once before deploying the Top 500 Worker, then `backend/migrations/0003_shot_expiry.sql` for indexed cleanup. New databases use `backend/schema.sql` directly. Run `node --test test/preview-queue.test.ts` from `backend/` with Node 24 to check queue ordering and URL handling.
+
+The cache key still deduplicates `www` and trailing slash variants, but the agent visits the submitted host and path.
+
+The scheduled Worker publishes the feed independently of capture volume. Between full sweeps it reads the first 30 stories and their capture state from D1 and reuses the published tail from R2. Every third minute it reads the Top 500 and a rotating secondary feed together, uses those rows for queue priorities and both snapshots, and repairs missed updates. `/jobs/publish-feeds` is for explicit rebuilds, not the agent loop. A large capture backlog should not multiply 500-story reads by the number of batches.
 
 ```mermaid
 sequenceDiagram

@@ -6,7 +6,7 @@ import {
   type FrontendStory,
   type HNFeedType,
 } from './hn-api';
-import { normalizeUrl, r2KeyFor, r2ObjectKey, urlKey } from './url-key';
+import { captureUrl, normalizeUrl, r2KeyFor, r2ObjectKey, urlKey } from './url-key';
 import { DEFAULT_CAPTURE, capture, type BrowserRunBinding } from './screenshot';
 import {
   addBudget,
@@ -16,12 +16,12 @@ import {
   enqueuePriority,
   getBudget,
   getKnownStories,
-  getShots,
   getTelemetrySummary,
   lastAgentSeen,
   markFailed,
   markOk,
   nowSec,
+  prioritizeTop,
   pruneExpiredShots,
   pruneStories,
   pruneAgents,
@@ -35,6 +35,7 @@ import {
   type RumBucketUpdate,
   type RumSource,
   type RumViewport,
+  type StoryRow,
 } from './store';
 import type { StoryHint } from '../../agent/src/fallback-card';
 
@@ -79,7 +80,8 @@ interface Tuning {
 function tuning(env: Env): Tuning {
   const paid = (env.PLAN ?? 'free').toLowerCase() === 'paid';
   return {
-    storyDepth: paid ? 200 : 150,
+    // Ranking is one request. Hydrate missing items over successive ticks.
+    storyDepth: 500,
     // Workers Free allows 50 external subrequests per invocation; HN item
     // lookups are external.
     hnFetchBudget: paid ? 120 : 40,
@@ -122,6 +124,8 @@ const SECONDARY_FEEDS = ['new', 'best', 'ask', 'show', 'jobs'] as const;
 const SECONDARY_FEED_DEPTH = 90;
 const CRON_INTERVAL_SEC = 180;
 const REFRESH_PER_TICK = 18;
+const FRONT_PAGE_RESERVE = 6;
+const FRONT_PAGE_REFRESH_SEC = 600;
 const SECONDARY_REFRESH_RESERVE = 4;
 const TOP_REFRESH_MIN_AGE_SEC = 1800;
 const SECONDARY_REFRESH_MIN_AGE_SEC = 7200;
@@ -256,11 +260,20 @@ export interface RunReport {
   agentAgeSec: number | null;
 }
 
-/** One tick, every 3 minutes. */
+async function readTopSnapshot(bucket: R2Bucket, frontOnly: boolean) {
+  const key = r2ObjectKey('stories.json');
+  if (!frontOnly) return { etag: (await bucket.head(key))?.etag, cached: null };
+  const object = await bucket.get(key);
+  const cached = object ? await object.json<FrontendStory[]>().catch(() => null) : null;
+  return { etag: object?.etag, cached };
+}
+
+/** Full sweep every three minutes. In between, refresh only the front page. */
 export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunReport> {
   const cfg = tuning(env);
   const day = utcDay();
   const tickSec = Math.floor((scheduledTimeMs ?? Date.now()) / 1000);
+  const frontOnly = scheduledTimeMs !== undefined && tickSec % CRON_INTERVAL_SEC >= 60;
   const shouldPrune = Math.floor(tickSec / 60) % 60 < Math.floor(CRON_INTERVAL_SEC / 60);
   const secondaryFeed =
     SECONDARY_FEEDS[Math.floor(tickSec / CRON_INTERVAL_SEC) % SECONDARY_FEEDS.length];
@@ -280,20 +293,30 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
     agentAgeSec: null,
   };
 
-  report.reclaimed = await reclaimExpiredLeases(env.DB);
+  if (!frontOnly) report.reclaimed = await reclaimExpiredLeases(env.DB);
 
-  const [topIds, secondaryIds] = await Promise.all([
+  const [topIds, secondaryIds, previous] = await Promise.all([
     getFeedStoryIds('top', cfg.storyDepth),
-    getFeedStoryIds(secondaryFeed, SECONDARY_FEED_DEPTH),
+    frontOnly ? [] : getFeedStoryIds(secondaryFeed, SECONDARY_FEED_DEPTH).catch(() => {
+      console.warn(`Could not refresh ${secondaryFeed}; keeping its last snapshot`);
+      return [];
+    }),
+    readTopSnapshot(env.SCREENSHOTS, frontOnly),
   ]);
-  const ids = [...new Set([...topIds, ...secondaryIds])];
+  const frontPage = topIds.slice(0, 30);
+  const ids = frontOnly ? frontPage : [...new Set([...topIds, ...secondaryIds])];
   report.scanned = ids.length;
 
   const known = await getKnownStories(env.DB, ids);
-  const unknownIds = ids.filter((id) => !known.has(id)).slice(0, cfg.hnFetchBudget);
-  const refreshLimit = Math.min(
-    Math.max(0, cfg.hnFetchBudget - unknownIds.length),
-    REFRESH_PER_TICK
+  // Don't let a cold or partially unavailable tail starve front-page updates.
+  const frontDue = frontOnly ? [] : frontPage
+    .filter(id => known.has(id) && tickSec - known.get(id)!.seen_at >= FRONT_PAGE_REFRESH_SEC)
+    .sort((a, b) => known.get(a)!.seen_at - known.get(b)!.seen_at)
+    .slice(0, FRONT_PAGE_RESERVE);
+  const unknownIds = ids.filter((id) => !known.has(id)).slice(0, cfg.hnFetchBudget - frontDue.length);
+  const refreshLimit = frontOnly ? 0 : Math.min(
+    cfg.hnFetchBudget - unknownIds.length - frontDue.length,
+    REFRESH_PER_TICK - frontDue.length
   );
 
   let refreshIds: number[] = [];
@@ -309,7 +332,7 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
     // Prioritize top stories so long-lived secondary tabs cannot starve front-page
     // scores, while reserving a small slice for secondary feeds when eligible.
     const topEligible = knownIds
-      .filter((id) => topIdSet.has(id) && now - (known.get(id)?.seen_at ?? 0) >= TOP_REFRESH_MIN_AGE_SEC)
+      .filter((id) => topIdSet.has(id) && !frontDue.includes(id) && now - (known.get(id)?.seen_at ?? 0) >= TOP_REFRESH_MIN_AGE_SEC)
       .sort(byOldest);
     const secondaryEligible = knownIds
       .filter(
@@ -322,12 +345,11 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
     refreshIds = [...topTake, ...secondaryTake];
   }
 
-  const fetchIds = [...unknownIds, ...refreshIds];
+  const fetchIds = [...unknownIds, ...frontDue, ...refreshIds];
   const fetched = fetchIds.length > 0 ? await getStories(fetchIds) : [];
 
   const inserts: { storyId: number; urlKey: string | null; payload: unknown; urlKeyUnchanged?: boolean }[] = [];
   const pending = new Map<string, string>();
-  let metadataChanged = false;
 
   for (const story of fetched) {
     const normalized = story.url ? normalizeUrl(story.url) : null;
@@ -335,25 +357,10 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
     const next = toFrontendStory(story);
     const prevRow = known.get(story.id);
 
-    if (!prevRow) {
-      report.newStories++;
-      if (normalized && key) pending.set(key, normalized);
-    } else {
-      report.refreshed++;
-      if (normalized && key && key !== prevRow.url_key) pending.set(key, normalized);
-      try {
-        const prev = JSON.parse(prevRow.payload) as Partial<FrontendStory>;
-        if (
-          prev.points !== next.points ||
-          prev.comments_count !== next.comments_count ||
-          prev.title !== next.title ||
-          prev.url !== next.url
-        ) {
-          metadataChanged = true;
-        }
-      } catch {
-        metadataChanged = true;
-      }
+    if (!prevRow) report.newStories++;
+    else report.refreshed++;
+    if (key && story.url && key !== prevRow?.url_key) {
+      pending.set(key, captureUrl(story.url)!);
     }
     inserts.push({
       storyId: story.id,
@@ -369,6 +376,29 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
     await enqueue(env.DB, items);
     report.enqueued = items.length;
   }
+  // Reuse the joined lookup for scheduling and publication. Only new URLs
+  // need a second lookup to distinguish a fresh job from a cached repost.
+  const changedIds: number[] = [];
+  for (const item of inserts) {
+    const row = known.get(item.storyId);
+    if (row && item.urlKeyUnchanged) row.payload = JSON.stringify(item.payload);
+    else changedIds.push(item.storyId);
+  }
+  for (const [id, row] of await getKnownStories(env.DB, changedIds)) known.set(id, row);
+  await prioritizeTop(env.DB, frontOnly ? frontPage : topIds, known, frontOnly);
+  if (frontOnly) {
+    // Never replace a missing or corrupt snapshot with a 30-story fragment.
+    // The next full sweep will restore it without an extra 500-story read.
+    const { cached } = previous;
+    if (!Array.isArray(cached) || !cached.length || !cached.every(s => Number.isInteger(s?.id))) return report;
+    await publishFeed(env, 'top', topIds, known, previous.etag, cached);
+    return report;
+  }
+
+  // Publish before slow fallback captures can overlap the next front-page tick.
+  // Like agent uploads, fallback results appear on the next scheduled pass.
+  await publishFeed(env, 'top', topIds, known, previous.etag);
+  await publishFeed(env, secondaryFeed, secondaryIds, known);
 
   // Presence-based rather than a fixed timer: an agent that polled recently
   // owns the queue and we spend nothing. The exception is a job that stayed
@@ -446,7 +476,7 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
 
   if (shouldPrune) {
     await Promise.all([
-      pruneStories(env.DB, Math.max(cfg.storyDepth * 10, 1500)),
+      pruneStories(env.DB, 1500),
       pruneAgents(env.DB, AGENT_RETENTION_SEC),
     ]);
     const expiredKeys = await pruneExpiredShots(env.DB, SHOT_TTL_SEC, 200);
@@ -454,32 +484,6 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
       await env.SCREENSHOTS.delete(expiredKeys.map((key) => r2ObjectKey(r2KeyFor(key))));
     }
   }
-
-  let orderChanged = false;
-  if (report.newStories === 0 && report.backstopped === 0 && !metadataChanged) {
-    const [existing, topFeedHead] = await Promise.all([
-      env.SCREENSHOTS.get(r2ObjectKey('stories.json')),
-      env.SCREENSHOTS.head(r2ObjectKey('feeds/top.json')),
-    ]);
-    if (!existing || !topFeedHead) {
-      orderChanged = true;
-    } else {
-      try {
-        const prev = (await existing.json()) as FrontendStory[];
-        const knownTopIds = topIds.filter((id) => known.has(id));
-        orderChanged =
-          prev.length !== knownTopIds.length ||
-          prev.some((s, i) => s.id !== knownTopIds[i]);
-      } catch {
-        orderChanged = true;
-      }
-    }
-  }
-
-  if (report.newStories > 0 || report.backstopped > 0 || metadataChanged || orderChanged) {
-    await publishFeed(env, 'top', topIds);
-  }
-  await publishFeed(env, secondaryFeed, secondaryIds);
 
   return report;
 }
@@ -492,31 +496,36 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
 async function publishFeed(
   env: Env,
   feed: HNFeedType,
-  orderedIds: number[]
-): Promise<void> {
-  const byId = await getKnownStories(env.DB, orderedIds);
-
-  const keys = [
-    ...new Set(
-      [...byId.values()].map((r) => r.url_key).filter((k): k is string => !!k)
-    ),
-  ];
-  const shots = await getShots(env.DB, keys);
+  orderedIds: number[],
+  snapshot?: Map<number, StoryRow>,
+  previousEtag?: string,
+  cached?: FrontendStory[]
+): Promise<number> {
+  const bucket = env.SCREENSHOTS;
+  const primary = r2ObjectKey('stories.json');
+  if (feed === 'top' && !snapshot) previousEtag = (await bucket.head(primary))?.etag;
+  const byId = snapshot ?? await getKnownStories(env.DB, orderedIds);
+  // The one-minute pass refreshes the first 30. Keep the published tail
+  // instead of fetching another 470 stories and screenshots from D1.
+  const existing = new Map(cached?.map(story => [story.id, story]));
 
   const out: FrontendStory[] = [];
   for (const id of orderedIds) {
     const row = byId.get(id);
-    if (!row) continue;
+    if (!row) {
+      const story = existing.get(id);
+      if (story) out.push(story);
+      continue;
+    }
     try {
       const story = JSON.parse(row.payload) as FrontendStory;
-      const shotRow = row.url_key ? shots.get(row.url_key) : undefined;
-      const done = shotRow?.status === 'ok';
-      const version = shotRow?.captured_at ? `?v=${shotRow.captured_at}` : '';
+      const done = row.url_key && row.status === 'ok';
+      const version = row.captured_at ? `?v=${row.captured_at}` : '';
       out.push(
         refreshTimeAgo({
           ...story,
           shot: done ? `${r2KeyFor(row.url_key!)}${version}` : null,
-          ...(done && shotRow?.source ? { shot_source: shotRow.source } : {}),
+          ...(done && row.source ? { shot_source: row.source } : {}),
         })
       );
     } catch {
@@ -524,17 +533,38 @@ async function publishFeed(
     }
   }
 
+  if (out.length === 0) return 0;
+  if (cached && cached.length === out.length && out.every((story, i) =>
+    story.id === cached[i].id && story.shot === cached[i].shot)) return out.length;
   const body = JSON.stringify(out);
   if (feed === 'top') {
-    await Promise.all([
-      env.SCREENSHOTS.put(r2ObjectKey('stories.json'), body, { httpMetadata: FEED_HTTP_METADATA }),
-      env.SCREENSHOTS.put(r2ObjectKey('feeds/top.json'), body, { httpMetadata: FEED_HTTP_METADATA }),
-    ]);
+    const mirror = r2ObjectKey('feeds/top.json');
+    const options = {
+      httpMetadata: FEED_HTTP_METADATA,
+      onlyIf: previousEtag ? { etagMatches: previousEtag } : new Headers({ 'If-None-Match': '*' }),
+    };
+    if (!await bucket.put(primary, body, options)) {
+      console.warn('Skipped overlapping Top feed publication');
+      return 0;
+    }
+    // Both objects normally have the same ETag. On a race or missed write,
+    // repair the mirror from the current primary, never from a stale body.
+    if (!await bucket.put(mirror, body, options)) {
+      const alias = await bucket.head(mirror);
+      const current = await bucket.get(primary);
+      if (current && current.etag !== alias?.etag) {
+        await bucket.put(mirror, current.body, {
+          httpMetadata: FEED_HTTP_METADATA,
+          onlyIf: alias ? { etagMatches: alias.etag } : new Headers({ 'If-None-Match': '*' }),
+        });
+      }
+    }
   } else {
     await env.SCREENSHOTS.put(r2ObjectKey(`feeds/${feed}.json`), body, {
       httpMetadata: FEED_HTTP_METADATA,
     });
   }
+  return out.length;
 }
 
 /**
@@ -561,7 +591,11 @@ export default {
     // Awaited rather than passed to ctx.waitUntil(): waitUntil lets the cron
     // report success even when the job threw.
     const report = await runOnce(env, controller.scheduledTime);
-    console.log(`cron ${JSON.stringify(report)}`);
+    if (Math.floor(controller.scheduledTime / 1000) % CRON_INTERVAL_SEC >= 60) {
+      console.log(`front page: ${report.scanned} scanned, ${report.newStories} new`);
+    } else {
+      console.log(`cron ${JSON.stringify(report)}`);
+    }
   },
 
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -829,7 +863,7 @@ export default {
               );
             }
             const key = await urlKey(normalized);
-            await enqueuePriority(env.DB, key, normalized);
+            await enqueuePriority(env.DB, key, captureUrl(rawUrl)!);
             return new Response(null, { status: 202, headers: { ...cors, ...SEC_HEADERS } });
           } catch {
             return Response.json(
@@ -918,12 +952,11 @@ export default {
           const cfg = tuning(env);
           const depth = feed === 'top' ? cfg.storyDepth : SECONDARY_FEED_DEPTH;
           const ids = await getFeedStoryIds(feed, depth);
-          const known = await getKnownStories(env.DB, ids);
-          if (known.size === 0) {
+          const count = await publishFeed(env, feed, ids);
+          if (count === 0) {
             return Response.json({ ok: true, feed, count: 0, skipped: true }, { headers: SEC_HEADERS });
           }
-          await publishFeed(env, feed, ids);
-          return Response.json({ ok: true, feed, count: known.size }, { headers: SEC_HEADERS });
+          return Response.json({ ok: true, feed, count }, { headers: SEC_HEADERS });
         }
 
         if (path === '/jobs/fail' && request.method === 'POST') {
