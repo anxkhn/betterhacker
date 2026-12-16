@@ -184,6 +184,7 @@ async function main(): Promise<void> {
   console.log(`concurrency=${CONCURRENCY} channel=${DEFAULT_RENDER.channel}`);
 
   if (RUN_ONCE) {
+    if (managedBrowser) await access(managedBrowser, constants.X_OK);
     const n = await tick();
     console.log(`processed ${n} job(s)`);
     await renderer.close();

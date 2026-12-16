@@ -29,10 +29,9 @@ Neither is sufficient alone. Together they cover everything at $0.
 cd agent
 npm ci
 bash scripts/install-blocker.sh
-export PLAYWRIGHT_BROWSERS_PATH="$PWD/.runtime/browsers"
-node scripts/ensure-browser.mjs
-
 cp .env.example .env
+printf '\nPLAYWRIGHT_BROWSERS_PATH="%s/.runtime/browsers"\n' "$PWD" >> .env
+node --env-file=.env scripts/ensure-browser.mjs
 # Set WORKER_URL and AGENT_TOKEN.
 # AGENT_TOKEN must match the Worker secret:
 #   cd ../backend && npx wrangler secret put AGENT_TOKEN
@@ -40,6 +39,8 @@ cp .env.example .env
 
 For the systemd unit, set the working directory and browser path to the actual
 checkout, and use the same Node executable for `ExecStartPre` and `ExecStart`.
+Keep `PLAYWRIGHT_BROWSERS_PATH` out of the systemd environment files so they
+do not override the unit's writable browser directory.
 The service checks Chromium before leasing work. If the binary disappears,
 systemd restarts the agent and reinstalls the browser. Keep `.runtime` writable.
 
@@ -57,7 +58,7 @@ Output:
 
 ```
 BetterHacker agent "anx-mbp-4821" -> https://api.anaskhan.me/betterhacker
-concurrency=4 channel=chrome
+concurrency=4 channel=chromium
 ok    a1b2c3d4e5f6a7b8c9d0  62KB  1840ms  https://example.com/post
 fail  0f1e2d3c4b5a69788796  8123ms  https://dead.example  net::ERR_NAME_NOT_RESOLVED
 ```
@@ -88,6 +89,7 @@ drains whatever the backstop did not get to.
 | `WORKER_URL` | required | Deployed Worker origin, no trailing slash |
 | `AGENT_TOKEN` | required | Must match the Worker's `AGENT_TOKEN` secret |
 | `AGENT_ID` | `hostname-pid` | Identifies the lease holder in D1 |
+| `PLAYWRIGHT_BROWSERS_PATH` | Playwright cache | Private Chromium directory shared by setup, manual runs and launchd |
 | `CONCURRENCY` | `4` | Jobs leased and rendered in parallel |
 | `BUSY_POLL_MS` | `500` | Delay after a batch with work |
 | `IDLE_POLL_MS` | `60000` | Delay after an empty poll |
