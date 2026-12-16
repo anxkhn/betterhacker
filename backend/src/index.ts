@@ -395,6 +395,11 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
     return report;
   }
 
+  // Publish before slow fallback captures can overlap the next front-page tick.
+  // Like agent uploads, fallback results appear on the next scheduled pass.
+  await publishFeed(env, 'top', topIds, known, previous.etag);
+  await publishFeed(env, secondaryFeed, secondaryIds, known);
+
   // Presence-based rather than a fixed timer: an agent that polled recently
   // owns the queue and we spend nothing. The exception is a job that stayed
   // stale while an agent was online, meaning the agent is up but not draining.
@@ -440,13 +445,6 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
           httpMetadata: SHOT_HTTP_METADATA,
         });
         await markOk(env.DB, job.urlKey, result.body.byteLength, 'backstop', job.url);
-        for (const row of known.values()) {
-          if (row.url_key === job.urlKey) {
-            row.status = 'ok';
-            row.source = 'backstop';
-            row.captured_at = nowSec();
-          }
-        }
         remaining -= result.browserMs;
         spentThisRun += result.browserMs;
         capturedThisRun++;
@@ -487,9 +485,6 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
     }
   }
 
-  await publishFeed(env, 'top', topIds, known, previous.etag);
-  await publishFeed(env, secondaryFeed, secondaryIds, known);
-
   return report;
 }
 
@@ -506,6 +501,9 @@ async function publishFeed(
   previousEtag?: string,
   cached?: FrontendStory[]
 ): Promise<number> {
+  const bucket = env.SCREENSHOTS;
+  const primary = r2ObjectKey('stories.json');
+  if (feed === 'top' && !snapshot) previousEtag = (await bucket.head(primary))?.etag;
   const byId = snapshot ?? await getKnownStories(env.DB, orderedIds);
   // The one-minute pass refreshes the first 30. Keep the published tail
   // instead of fetching another 470 stories and screenshots from D1.
@@ -540,13 +538,27 @@ async function publishFeed(
     story.id === cached[i].id && story.shot === cached[i].shot)) return out.length;
   const body = JSON.stringify(out);
   if (feed === 'top') {
-    // A slow backstop capture must not overwrite a newer scheduled publication.
-    const published = await env.SCREENSHOTS.put(r2ObjectKey('stories.json'), body, {
+    const mirror = r2ObjectKey('feeds/top.json');
+    const options = {
       httpMetadata: FEED_HTTP_METADATA,
-      ...(previousEtag ? { onlyIf: { etagMatches: previousEtag } } : {}),
-    });
-    if (!published) return 0;
-    await env.SCREENSHOTS.put(r2ObjectKey('feeds/top.json'), body, { httpMetadata: FEED_HTTP_METADATA });
+      onlyIf: previousEtag ? { etagMatches: previousEtag } : new Headers({ 'If-None-Match': '*' }),
+    };
+    if (!await bucket.put(primary, body, options)) {
+      console.warn('Skipped overlapping Top feed publication');
+      return 0;
+    }
+    // Both objects normally have the same ETag. On a race or missed write,
+    // repair the mirror from the current primary, never from a stale body.
+    if (!await bucket.put(mirror, body, options)) {
+      const alias = await bucket.head(mirror);
+      const current = await bucket.get(primary);
+      if (current && current.etag !== alias?.etag) {
+        await bucket.put(mirror, current.body, {
+          httpMetadata: FEED_HTTP_METADATA,
+          onlyIf: alias ? { etagMatches: alias.etag } : new Headers({ 'If-None-Match': '*' }),
+        });
+      }
+    }
   } else {
     await env.SCREENSHOTS.put(r2ObjectKey(`feeds/${feed}.json`), body, {
       httpMetadata: FEED_HTTP_METADATA,
@@ -851,7 +863,7 @@ export default {
               );
             }
             const key = await urlKey(normalized);
-            await enqueuePriority(env.DB, key, normalized);
+            await enqueuePriority(env.DB, key, captureUrl(rawUrl)!);
             return new Response(null, { status: 202, headers: { ...cors, ...SEC_HEADERS } });
           } catch {
             return Response.json(
