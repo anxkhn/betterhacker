@@ -5,22 +5,15 @@
 
 export type ShotStatus = 'pending' | 'claimed' | 'ok' | 'retry' | 'dead';
 
-export interface ShotRow {
-  url_key: string;
-  url: string;
-  status: ShotStatus;
-  attempts: number;
-  next_retry_at: number;
-  enqueued_at: number;
-  captured_at: number | null;
-  source: 'agent' | 'backstop' | null;
-}
-
 export interface StoryRow {
   story_id: number;
   url_key: string | null;
   payload: string;
   seen_at: number;
+  status: ShotStatus | null;
+  priority: number | null;
+  captured_at: number | null;
+  source: 'agent' | 'backstop' | null;
 }
 
 export interface Job {
@@ -60,7 +53,10 @@ export async function getKnownStories(
     const placeholders = part.map(() => '?').join(',');
     const { results } = await db
       .prepare(
-        `SELECT story_id, url_key, payload, seen_at FROM stories WHERE story_id IN (${placeholders})`
+        `SELECT s.story_id, s.url_key, s.payload, s.seen_at,
+                q.status, q.priority, q.captured_at, q.source
+           FROM stories s LEFT JOIN shots q ON q.url_key = s.url_key
+          WHERE s.story_id IN (${placeholders})`
       )
       .bind(...part)
       .all<StoryRow>();
@@ -114,25 +110,6 @@ export async function pruneStories(db: D1Database, keep: number): Promise<number
 /* Queue                                                                       */
 /* -------------------------------------------------------------------------- */
 
-export async function getShots(
-  db: D1Database,
-  keys: string[]
-): Promise<Map<string, ShotRow>> {
-  const found = new Map<string, ShotRow>();
-  for (const part of chunk(keys, PARAM_CHUNK)) {
-    const placeholders = part.map(() => '?').join(',');
-    const { results } = await db
-      .prepare(
-        `SELECT url_key, url, status, attempts, next_retry_at, enqueued_at, captured_at, source
-         FROM shots WHERE url_key IN (${placeholders})`
-      )
-      .bind(...part)
-      .all<ShotRow>();
-    for (const row of results ?? []) found.set(row.url_key, row);
-  }
-  return found;
-}
-
 /** DO NOTHING on conflict: never reset an 'ok' row or resurrect a 'dead' one. */
 export async function enqueue(
   db: D1Database,
@@ -146,6 +123,36 @@ export async function enqueue(
      ON CONFLICT(url_key) DO NOTHING`
   );
   await db.batch(items.map((i) => stmt.bind(i.urlKey, i.url, now)));
+}
+
+/** Derive tiers from the feed lookup. Only touch the queue for actual rank changes. */
+export async function prioritizeTop(
+  db: D1Database, ids: number[], stories: Map<number, StoryRow>, frontOnly = false
+): Promise<void> {
+  if (!ids.length) return;
+  const ranked = new Set<string>();
+  const changes = new Map<string, number>();
+  for (const [i, id] of ids.entries()) {
+    const row = stories.get(id);
+    if (!row?.url_key || ranked.has(row.url_key)) continue;
+    ranked.add(row.url_key); // First appearance wins for reposts.
+    const tier = i < 30 ? 3 : i < 200 ? 2 : 1;
+    if ((row.status === 'pending' || row.status === 'retry') && row.priority !== tier) {
+      changes.set(row.url_key, tier);
+    }
+  }
+  if (!frontOnly) {
+    // idx_shots_priority restricts this to previously promoted, waiting jobs.
+    const { results } = await db.prepare(
+      `SELECT url_key FROM shots WHERE status IN ('pending', 'retry') AND priority > 0`
+    ).all<{ url_key: string }>();
+    for (const { url_key } of results) if (!ranked.has(url_key)) changes.set(url_key, 0);
+  }
+  if (!changes.size) return;
+  await db.prepare(
+    `UPDATE shots SET priority = delta.value FROM json_each(?) AS delta
+      WHERE shots.url_key = delta.key AND status IN ('pending', 'retry') AND priority != delta.value`
+  ).bind(JSON.stringify(Object.fromEntries(changes))).run();
 }
 
 /**
@@ -167,7 +174,7 @@ export async function claimJobs(
          SELECT url_key FROM shots
           WHERE status IN ('pending', 'retry')
             AND next_retry_at <= ?
-          ORDER BY enqueued_at ASC
+          ORDER BY priority DESC, enqueued_at ASC
           LIMIT ?
        )
        RETURNING url_key, url, attempts`
@@ -197,7 +204,7 @@ export async function staleJobs(
         WHERE s.status IN ('pending', 'retry')
           AND s.next_retry_at <= ?
           AND s.enqueued_at <= ?
-        ORDER BY s.enqueued_at ASC
+        ORDER BY s.priority DESC, s.enqueued_at ASC
         LIMIT ?`
     )
     .bind(now, now - olderThanSec, max)
@@ -459,13 +466,9 @@ export async function pruneExpiredShots(
            ORDER BY s.captured_at ASC
            LIMIT ?
         )
-          AND status = 'ok'
-          AND captured_at IS NOT NULL
-          AND captured_at < ?
-          AND NOT EXISTS (SELECT 1 FROM stories st WHERE st.url_key = shots.url_key)
         RETURNING url_key`
     )
-    .bind(cutoff, limit, cutoff)
+    .bind(cutoff, limit)
     .all<{ url_key: string }>();
 
   // Also drop old unreferenced non-ok rows so dead/retry entries cannot grow unboundedly.
@@ -475,7 +478,7 @@ export async function pruneExpiredShots(
         WHERE url_key IN (
           SELECT s.url_key
             FROM shots s
-           WHERE s.status != 'ok'
+           WHERE s.status != 'ok' AND s.status != 'claimed'
              AND s.enqueued_at < ?
              AND NOT EXISTS (SELECT 1 FROM stories st WHERE st.url_key = s.url_key)
            LIMIT ?

@@ -23,6 +23,17 @@ function isTracking(key: string): boolean {
   return TRACKING_PARAMS.some((re) => re.test(key));
 }
 
+/** Hosts can serve different content at the www subdomain or the slash path. */
+export function captureUrl(raw: string): string | null {
+  const normalized = normalizeUrl(raw);
+  if (!normalized) return null;
+  const target = new URL(raw);
+  const clean = new URL(normalized);
+  clean.hostname = target.hostname;
+  clean.pathname = target.pathname;
+  return clean.href;
+}
+
 /**
  * Collapse cosmetically different URLs onto one canonical form, so
  * `http://WWW.Example.com/post/?utm_source=hn#intro` and `https://example.com/post`

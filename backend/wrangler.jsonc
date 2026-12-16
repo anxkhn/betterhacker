@@ -8,10 +8,8 @@
 	// api.anaskhan.me is owned by the api-anaskhan-me gateway Worker (anxkhn/labs/workers/api-gateway),
 	// which dispatches /betterhacker/* here via a Cloudflare Service Binding.
 	"triggers": {
-		// Every 3 minutes: cuts D1 cron write volume 3x while still picking up
-		// new front-page stories quickly and rotating all 5 secondary feeds
-		// cleanly (gcd(3, 5) = 1).
-		"crons": ["*/3 * * * *"]
+		// Check the front page every minute. Full sweeps still run every third minute.
+		"crons": ["* * * * *"]
 	},
 	"vars": {
 		// "free" or "paid". Drives pacing (Quick Actions allow 1 request per 10s

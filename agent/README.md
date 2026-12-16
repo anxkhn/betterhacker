@@ -1,9 +1,7 @@
 # BetterHacker render agent
 
-Claims screenshot jobs from the Worker and renders them with the Chrome already
-installed on this machine. While it runs, the Worker spends **zero** metered
-browser time. When it stops, the Worker's Browser Run backstop takes over after
-`BACKSTOP_DELAY_SEC` so the site never goes stale.
+Claims screenshot jobs from the Worker, renders them with Chromium and uploads
+the results. Cloudflare Browser Run covers outages within its daily budget.
 
 Measured on an M5 MacBook: **6 concurrent real sites in ~4.2s**, roughly 1.4
 screenshots/second. Cloudflare's entire free daily allowance is about 150-200
@@ -22,23 +20,28 @@ Neither is sufficient alone. Together they cover everything at $0.
 ## Requirements
 
 - Node.js 22+ (uses `--experimental-strip-types`, so there is **no build step**)
-- Google Chrome installed in `/Applications`
-
-Playwright is used as the driver but its bundled browsers are **not** downloaded.
-`channel: 'chrome'` drives your existing Chrome install, which keeps `npm install`
-small and the browser current.
+- Full Chromium with extension support. The systemd service uses a private
+  Playwright installation rather than a path to a revision in a shared cache.
 
 ## Setup
 
 ```bash
 cd agent
-npm install
+npm ci
+bash scripts/install-blocker.sh
+export PLAYWRIGHT_BROWSERS_PATH="$PWD/.runtime/browsers"
+node scripts/ensure-browser.mjs
 
 cp .env.example .env
 # Set WORKER_URL and AGENT_TOKEN.
 # AGENT_TOKEN must match the Worker secret:
 #   cd ../backend && npx wrangler secret put AGENT_TOKEN
 ```
+
+For the systemd unit, set the working directory and browser path to the actual
+checkout, and use the same Node executable for `ExecStartPre` and `ExecStart`.
+The service checks Chromium before leasing work. If the binary disappears,
+systemd restarts the agent and reinstalls the browser. Keep `.runtime` writable.
 
 ## Run
 

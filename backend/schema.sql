@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS shots (
   attempts      INTEGER NOT NULL DEFAULT 0,
   last_error    TEXT,
   enqueued_at   INTEGER NOT NULL DEFAULT 0,-- unix seconds, first time we wanted it
+  priority      INTEGER NOT NULL DEFAULT 0,-- Top 30, 200, 500, then other feeds
   next_retry_at INTEGER NOT NULL DEFAULT 0,-- unix seconds; 0 = eligible now
   lease_until   INTEGER NOT NULL DEFAULT 0,-- unix seconds; >now means claimed
   claimed_by    TEXT,                      -- agent id holding the lease
@@ -32,12 +33,16 @@ CREATE TABLE IF NOT EXISTS shots (
 
 -- Partial indexes keep D1 rows_written low: completed ('ok') and tombstoned
 -- ('dead') rows stay out of the queue and lease indexes entirely.
-CREATE INDEX IF NOT EXISTS idx_shots_queue
-  ON shots (status, next_retry_at, enqueued_at)
+CREATE INDEX IF NOT EXISTS idx_shots_priority
+  ON shots (priority DESC, enqueued_at)
   WHERE status IN ('pending', 'retry');
 CREATE INDEX IF NOT EXISTS idx_shots_lease
   ON shots (lease_until)
   WHERE status = 'claimed';
+CREATE INDEX IF NOT EXISTS idx_shots_expiry ON shots (captured_at)
+  WHERE status = 'ok';
+CREATE INDEX IF NOT EXISTS idx_shots_unfinished_expiry ON shots (enqueued_at)
+  WHERE status != 'ok';
 
 -- Cache of HN item metadata so we do not re-fetch item/{id}.json every run.
 -- This is what keeps us under the 50 external-subrequest cap on Workers Free.
@@ -49,7 +54,7 @@ CREATE TABLE IF NOT EXISTS stories (
 );
 
 -- Omit seen_at from the index so refreshing story metadata/seen_at costs 1 row
--- written instead of 3. The table is pruned hourly to ~1,000 rows.
+-- written instead of 3. The table is pruned hourly.
 CREATE INDEX IF NOT EXISTS idx_stories_url ON stories (url_key);
 
 -- Hard spend guard for the metered backstop path only. Agent renders are free
