@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { usePages } from '@/hooks/usePages';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Search, Triangle } from 'lucide-react';
@@ -18,21 +19,6 @@ import styles from './page.module.css';
 type SearchType = 'story' | 'comment' | 'ask_hn' | 'show_hn' | 'job' | 'all';
 type SearchSort = 'relevance' | 'date';
 type TimeRange = 'all' | '24h' | 'week' | 'month' | 'year';
-
-function mergeUniqueHits(
-  prev: HNSubmission[],
-  next: HNSubmission[]
-): HNSubmission[] {
-  const seen = new Set(prev.map((entry) => entry.id));
-  const merged = [...prev];
-  for (const entry of next) {
-    if (!seen.has(entry.id)) {
-      seen.add(entry.id);
-      merged.push(entry);
-    }
-  }
-  return merged;
-}
 
 const TYPE_OPTIONS: readonly { value: SearchType; label: string; tags?: string }[] = [
   { value: 'story', label: 'Stories', tags: 'story' },
@@ -61,21 +47,12 @@ export default function SearchView() {
   const urlSort = (searchParams.get('sort') as SearchSort) || 'relevance';
   const urlRange = (searchParams.get('range') as TimeRange) || 'all';
 
-  const settings = useSettings();
   const [input, setInput] = useState(urlQuery);
   const [syncedQuery, setSyncedQuery] = useState(urlQuery);
   if (syncedQuery !== urlQuery) {
     setSyncedQuery(urlQuery);
     setInput(urlQuery);
   }
-  const [hits, setHits] = useState<HNSubmission[]>([]);
-  const [nbHits, setNbHits] = useState(0);
-  const [timeMs, setTimeMs] = useState(0);
-  const [page, setPage] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const loadMoreAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     initClarity();
@@ -105,8 +82,8 @@ export default function SearchView() {
     [router, urlQuery, urlRange, urlSort, urlType]
   );
 
-  const buildQueryOptions = useCallback(
-    (targetPage: number) => {
+  const load = useCallback(
+    async (page: number, signal: AbortSignal) => {
       const typeOpt =
         TYPE_OPTIONS.find((t) => t.value === urlType) ?? TYPE_OPTIONS[0];
       const rangeOpt =
@@ -114,91 +91,28 @@ export default function SearchView() {
       const numericFilters = rangeOpt.seconds
         ? `created_at_i>${Math.floor(Date.now() / 1000) - rangeOpt.seconds}`
         : undefined;
-      return {
+      const res = await searchHN({
         query: urlQuery,
         tags: typeOpt.tags,
         sort: urlSort,
         numericFilters,
-        page: targetPage,
+        page,
         hitsPerPage: PAGE_SIZE,
+        signal,
+      });
+      return {
+        items: res.hits,
+        nbHits: res.nbHits,
+        timeMs: res.processingTimeMS,
+        next: res.page + 1 < res.nbPages ? page + 1 : null,
       };
     },
     [urlQuery, urlRange, urlSort, urlType]
   );
 
   useEffect(() => {
-    loadMoreAbortRef.current?.abort();
-    if (!urlQuery) {
-      document.title = 'Search · BetterHacker';
-      return;
-    }
-
-    document.title = `${urlQuery} · Search · BetterHacker`;
-
-    let cancelled = false;
-    const controller = new AbortController();
-
-    async function runSearch() {
-      setLoading(true);
-      setError(null);
-      setHits([]);
-      setHasMore(false);
-      try {
-        const res = await searchHN({
-          ...buildQueryOptions(0),
-          signal: controller.signal,
-        });
-        if (cancelled) return;
-        setHits(res.hits);
-        setNbHits(res.nbHits);
-        setTimeMs(res.processingTimeMS);
-        setPage(1);
-        setHasMore(res.page + 1 < res.nbPages);
-      } catch (err) {
-        if (cancelled || controller.signal.aborted) return;
-        console.error('Search failed:', err);
-        setError('Could not complete search right now.');
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-
-    void runSearch();
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-      loadMoreAbortRef.current?.abort();
-    };
-  }, [buildQueryOptions, urlQuery]);
-
-  const handleLoadMore = useCallback(async () => {
-    if (loading || !hasMore || !urlQuery) return;
-    loadMoreAbortRef.current?.abort();
-    const controller = new AbortController();
-    loadMoreAbortRef.current = controller;
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await searchHN({
-        ...buildQueryOptions(page),
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted) return;
-      setHits((prev) => mergeUniqueHits(prev, res.hits));
-      setPage((p) => p + 1);
-      setHasMore(res.page + 1 < res.nbPages);
-    } catch (err) {
-      if (controller.signal.aborted) return;
-      console.error('Failed to load more search results:', err);
-      setError('Could not load more results.');
-    } finally {
-      if (!controller.signal.aborted) setLoading(false);
-    }
-  }, [buildQueryOptions, hasMore, loading, page, urlQuery]);
-
-  const extTarget = settings.openInNewTab ? '_blank' : undefined;
-  const extRel = settings.openInNewTab ? 'noopener noreferrer' : undefined;
+    document.title = urlQuery ? `${urlQuery} · Search · BetterHacker` : 'Search · BetterHacker';
+  }, [urlQuery]);
 
   return (
     <div className={styles.page} data-clarity-unmask="true">
@@ -287,7 +201,165 @@ export default function SearchView() {
         </div>
       </div>
 
-      {urlQuery && !loading && !error && (
+      <SearchResponse query={urlQuery} load={load} />
+    </div>
+  );
+}
+
+function SearchResults({ hits }: { hits: HNSubmission[] }) {
+  const settings = useSettings();
+  const extTarget = settings.openInNewTab ? '_blank' : undefined;
+  const extRel = settings.openInNewTab ? 'noopener noreferrer' : undefined;
+
+  return (
+    <ol className={styles.list}>
+      {hits.map((entry) => {
+        const isComment = entry.type === 'comment';
+        return (
+          <li key={entry.id} className={styles.row}>
+            {isComment ? (
+              <div className={styles.commentItem}>
+                <div className={styles.rowMeta}>
+                  <span className={styles.typeBadge}>COMMENT</span>
+                  {entry.author && (
+                    <>
+                      <span>
+                        by{' '}
+                        <Link
+                          href={`/user?id=${encodeURIComponent(entry.author)}`}
+                          className={styles.metaLink}
+                        >
+                          {entry.author}
+                        </Link>
+                      </span>
+                      <span className={styles.sep} aria-hidden="true">·</span>
+                    </>
+                  )}
+                  {entry.time > 0 && (
+                    <span title={formatDate(entry.time)}>
+                      {timeAgo(entry.time)}
+                    </span>
+                  )}
+                  {entry.storyId && (
+                    <>
+                      <span className={styles.sep} aria-hidden="true">·</span>
+                      <span>
+                        on{' '}
+                        <Link
+                          href={`/item?id=${entry.storyId}`}
+                          className={styles.metaLink}
+                        >
+                          {entry.storyTitle || `story #${entry.storyId}`}
+                        </Link>
+                      </span>
+                    </>
+                  )}
+                  <span className={styles.sep} aria-hidden="true">·</span>
+                  <Link
+                    href={`/item?id=${entry.id}`}
+                    className={styles.metaLink}
+                  >
+                    thread
+                  </Link>
+                </div>
+                {entry.text && (
+                  <HNHtml html={entry.text} className={styles.commentPreview} />
+                )}
+              </div>
+            ) : (
+              <div className={styles.storyItem}>
+                <div className={styles.storyTitleRow}>
+                  {entry.url ? (
+                    <a
+                      href={entry.url}
+                      target={extTarget}
+                      rel={extRel}
+                      className={styles.storyTitle}
+                    >
+                      {entry.title || `Item #${entry.id}`}
+                    </a>
+                  ) : (
+                    <Link
+                      href={`/item?id=${entry.id}`}
+                      className={styles.storyTitle}
+                    >
+                      {entry.title || `Item #${entry.id}`}
+                    </Link>
+                  )}
+                  {entry.domain && (
+                    <Link
+                      href={`/from?site=${encodeURIComponent(entry.domain)}`}
+                      className={styles.domainLink}
+                    >
+                      ({entry.domain})
+                    </Link>
+                  )}
+                </div>
+                <div className={styles.rowMeta}>
+                  {typeof entry.points === 'number' && (
+                    <>
+                      <span className={styles.statAccent}>
+                        <Triangle size={10} fill="currentColor" aria-hidden="true" />
+                        {entry.points} {entry.points === 1 ? 'point' : 'points'}
+                      </span>
+                      <span className={styles.sep} aria-hidden="true">·</span>
+                    </>
+                  )}
+                  {entry.author && (
+                    <>
+                      <span>
+                        by{' '}
+                        <Link
+                          href={`/user?id=${encodeURIComponent(entry.author)}`}
+                          className={styles.metaLink}
+                        >
+                          {entry.author}
+                        </Link>
+                      </span>
+                      <span className={styles.sep} aria-hidden="true">·</span>
+                    </>
+                  )}
+                  {entry.time > 0 && (
+                    <span title={formatDate(entry.time)}>
+                      {timeAgo(entry.time)}
+                    </span>
+                  )}
+                  <span className={styles.sep} aria-hidden="true">·</span>
+                  <Link
+                    href={`/item?id=${entry.id}`}
+                    className={styles.metaLink}
+                  >
+                    {typeof entry.commentsCount === 'number'
+                      ? `${entry.commentsCount} ${entry.commentsCount === 1 ? 'comment' : 'comments'}`
+                      : 'discussion'}
+                  </Link>
+                </div>
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function SearchResponse({ query: urlQuery, load }: {
+  query: string;
+  load: (page: number, signal: AbortSignal) => Promise<{
+    items: HNSubmission[]; nbHits: number; timeMs: number; next: number | null;
+  }>;
+}) {
+  const { items: hits, nbHits, timeMs, hasMore, loading, error, loadMore: handleLoadMore } = usePages(
+    urlQuery ? load : null, 'Could not complete search right now.', 'Could not load more results.'
+  );
+  if (!urlQuery) return (
+    <div className={styles.empty}>
+      Enter a query above to search all Hacker News stories and comments.
+    </div>
+  );
+  return (
+    <>
+      {!loading && !error && (
         <div className={styles.resultsBar}>
           <span>
             {nbHits.toLocaleString()} {nbHits === 1 ? 'result' : 'results'} for &ldquo;{urlQuery}&rdquo;
@@ -296,154 +368,23 @@ export default function SearchView() {
         </div>
       )}
 
-      {urlQuery && error && (
+      {error && (
         <div className={styles.inlineError} role="alert">
           {error}
         </div>
       )}
 
-      {!urlQuery ? (
-        <div className={styles.empty}>
-          Enter a query above to search all Hacker News stories and comments.
-        </div>
-      ) : loading && hits.length === 0 ? (
+      {loading && hits.length === 0 ? (
         <div className={styles.status} role="status" aria-live="polite">
           Searching Hacker News...
         </div>
       ) : hits.length === 0 ? (
         <div className={styles.empty}>No results matched &ldquo;{urlQuery}&rdquo;.</div>
       ) : (
-        <ol className={styles.list}>
-          {hits.map((entry) => {
-            const isComment = entry.type === 'comment';
-            return (
-              <li key={entry.id} className={styles.row}>
-                {isComment ? (
-                  <div className={styles.commentItem}>
-                    <div className={styles.rowMeta}>
-                      <span className={styles.typeBadge}>COMMENT</span>
-                      {entry.author && (
-                        <>
-                          <span>
-                            by{' '}
-                            <Link
-                              href={`/user?id=${encodeURIComponent(entry.author)}`}
-                              className={styles.metaLink}
-                            >
-                              {entry.author}
-                            </Link>
-                          </span>
-                          <span className={styles.sep} aria-hidden="true">·</span>
-                        </>
-                      )}
-                      {entry.time > 0 && (
-                        <span title={formatDate(entry.time)}>
-                          {timeAgo(entry.time)}
-                        </span>
-                      )}
-                      {entry.storyId && (
-                        <>
-                          <span className={styles.sep} aria-hidden="true">·</span>
-                          <span>
-                            on{' '}
-                            <Link
-                              href={`/item?id=${entry.storyId}`}
-                              className={styles.metaLink}
-                            >
-                              {entry.storyTitle || `story #${entry.storyId}`}
-                            </Link>
-                          </span>
-                        </>
-                      )}
-                      <span className={styles.sep} aria-hidden="true">·</span>
-                      <Link
-                        href={`/item?id=${entry.id}`}
-                        className={styles.metaLink}
-                      >
-                        thread
-                      </Link>
-                    </div>
-                    {entry.text && (
-                      <HNHtml html={entry.text} className={styles.commentPreview} />
-                    )}
-                  </div>
-                ) : (
-                  <div className={styles.storyItem}>
-                    <div className={styles.storyTitleRow}>
-                      {entry.url ? (
-                        <a
-                          href={entry.url}
-                          target={extTarget}
-                          rel={extRel}
-                          className={styles.storyTitle}
-                        >
-                          {entry.title || `Item #${entry.id}`}
-                        </a>
-                      ) : (
-                        <Link
-                          href={`/item?id=${entry.id}`}
-                          className={styles.storyTitle}
-                        >
-                          {entry.title || `Item #${entry.id}`}
-                        </Link>
-                      )}
-                      {entry.domain && (
-                        <Link
-                          href={`/from?site=${encodeURIComponent(entry.domain)}`}
-                          className={styles.domainLink}
-                        >
-                          ({entry.domain})
-                        </Link>
-                      )}
-                    </div>
-                    <div className={styles.rowMeta}>
-                      {typeof entry.points === 'number' && (
-                        <>
-                          <span className={styles.statAccent}>
-                            <Triangle size={10} fill="currentColor" aria-hidden="true" />
-                            {entry.points} {entry.points === 1 ? 'point' : 'points'}
-                          </span>
-                          <span className={styles.sep} aria-hidden="true">·</span>
-                        </>
-                      )}
-                      {entry.author && (
-                        <>
-                          <span>
-                            by{' '}
-                            <Link
-                              href={`/user?id=${encodeURIComponent(entry.author)}`}
-                              className={styles.metaLink}
-                            >
-                              {entry.author}
-                            </Link>
-                          </span>
-                          <span className={styles.sep} aria-hidden="true">·</span>
-                        </>
-                      )}
-                      {entry.time > 0 && (
-                        <span title={formatDate(entry.time)}>
-                          {timeAgo(entry.time)}
-                        </span>
-                      )}
-                      <span className={styles.sep} aria-hidden="true">·</span>
-                      <Link
-                        href={`/item?id=${entry.id}`}
-                        className={styles.metaLink}
-                      >
-                        {typeof entry.commentsCount === 'number'
-                          ? `${entry.commentsCount} ${entry.commentsCount === 1 ? 'comment' : 'comments'}`
-                          : 'discussion'}
-                      </Link>
-                    </div>
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ol>
+        <SearchResults hits={hits} />
       )}
 
-      {urlQuery && hasMore && (
+      {hasMore && (
         <div className={styles.loadMoreWrap}>
           <button
             type="button"
@@ -455,6 +396,6 @@ export default function SearchView() {
           </button>
         </div>
       )}
-    </div>
+    </>
   );
 }

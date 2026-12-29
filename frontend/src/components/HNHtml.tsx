@@ -91,15 +91,19 @@ function linkifyText(text: string, keyPrefix: string): React.ReactNode {
   }
   const parts = text.split(URL_RE);
   if (parts.length === 1) return text;
+  const occurrences = new Map<string, number>();
   return parts.map((part, idx) => {
     if (idx % 2 === 1) {
       // Trim common trailing punctuation from bare URLs
       const match = part.match(/^(.*?)([.,;:!?)}\]]*)$/);
       const url = match?.[1] || part;
       const trailing = match?.[2] || '';
+      const occurrence = occurrences.get(url) ?? 0;
+      occurrences.set(url, occurrence + 1);
+      const key = `${keyPrefix}-${url}-${occurrence}`;
       return (
-        <Fragment key={`${keyPrefix}-u${idx}`}>
-          {renderLink(url, url, `${keyPrefix}-a${idx}`)}
+        <Fragment key={key}>
+          {renderLink(url, url, key)}
           {trailing}
         </Fragment>
       );

@@ -125,22 +125,17 @@ function NewsItemComponent({
 }: NewsItemProps) {
   const shotUrl = item.shot ? `${R2_BUCKET_URL}/${item.shot}` : null;
   const [failedShotUrl, setFailedShotUrl] = useState<string | null>(null);
-  const [loadedShotUrl, setLoadedShotUrl] = useState<string | null>(null);
-  const thumbFailed = shotUrl !== null && failedShotUrl === shotUrl;
-  const thumbLoaded = shotUrl !== null && loadedShotUrl === shotUrl;
-  const isAboveFold = (visualIndex !== undefined ? visualIndex + 1 : rank) <= 3;
-
-  const isSelfPost = isHnItemUrl(item.url);
-  const url = isSelfPost ? `/item?id=${item.id}` : item.url!;
-  const domain = item.domain || 'news.ycombinator.com';
-  const points = item.points || 0;
-  const user = item.user || 'unknown';
-  const comments = item.comments_count;
-
-  const commentsUrl = `/item?id=${item.id}`;
-  const userUrl = `/user?id=${encodeURIComponent(user)}`;
-  const linkTarget = !isSelfPost && openInNewTab ? '_blank' : undefined;
-  const linkRel = !isSelfPost && openInNewTab ? 'noopener noreferrer' : undefined;
+  const availableShot = shotUrl === failedShotUrl ? null : shotUrl;
+  const thumbnail = availableShot && (
+    <Thumbnail
+      item={item}
+      shotUrl={availableShot}
+      compact={mobileView === 'compact'}
+      aboveFold={(visualIndex !== undefined ? visualIndex + 1 : rank) <= 3}
+      onOpen={onOpenLightbox}
+      onFailure={setFailedShotUrl}
+    />
+  );
 
   const handlePointerEnter = (e: React.PointerEvent<HTMLLIElement>) => {
     if (e.pointerType !== 'mouse') return;
@@ -170,10 +165,10 @@ function NewsItemComponent({
       tabIndex={storyIndex !== undefined ? -1 : undefined}
       data-density={density}
       data-dim-visited={String(dimVisited)}
-      data-filtered={isFiltered ? 'true' : undefined}
-      data-selected={selected ? 'true' : undefined}
+      data-filtered={isFiltered || undefined}
+      data-selected={selected || undefined}
       data-story-index={storyIndex}
-      data-read={isRead ? 'true' : undefined}
+      data-read={isRead || undefined}
       onPointerEnter={handlePointerEnter}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
@@ -181,117 +176,21 @@ function NewsItemComponent({
       <span className={styles.rank}>{rank}.</span>
 
       <div className={styles.content}>
-        <div className={styles.titleRow}>
-          <h2 className={styles.titleHeading}>
-            <Link
-              href={url}
-              className={styles.title}
-              target={linkTarget}
-              rel={linkRel}
-              onClick={() => {
-                onMarkRead?.(item.id);
-                clarityTag('last_opened_domain', domain);
-                clarityEvent('story_open');
-              }}
-            >
-              {item.title}
-            </Link>
-          </h2>
-          {domain !== 'news.ycombinator.com' ? (
-            <Link
-              href={`/from?site=${encodeURIComponent(domain)}`}
-              prefetch={false}
-              className={styles.domainLink}
-              onClick={() => clarityEvent('domain_filter_open')}
-            >
-              ({domain})
-            </Link>
-          ) : (
-            <span className={styles.domain}>({domain})</span>
-          )}
-        </div>
+        <StoryTitle item={item} openInNewTab={openInNewTab} onMarkRead={onMarkRead} />
 
         <div className={styles.meta}>
-          <span className={styles.metaPoints}>
-            <Triangle size={10} fill="currentColor" aria-hidden="true" />
-            {points} {points === 1 ? 'point' : 'points'}
-          </span>
-          <span className={styles.metaSep} aria-hidden="true">·</span>
-          <span className={styles.metaBy}>
-            by{' '}
-            <Link
-              href={userUrl}
-              prefetch={false}
-              className={styles.metaLink}
-              onClick={() => clarityEvent('user_profile_open')}
-            >
-              {user}
-            </Link>
-          </span>
-          <span className={styles.metaSep} aria-hidden="true">·</span>
-          <span className={styles.metaTime}>{item.time_ago}</span>
-          <span className={styles.metaSep} aria-hidden="true">·</span>
-          <Link
-            href={commentsUrl}
-            prefetch={false}
-            className={styles.metaLink}
-            onClick={() => {
-              onMarkRead?.(item.id);
-              clarityEvent('comments_open');
-            }}
-          >
-            {comments} {comments === 1 ? 'comment' : 'comments'}
-          </Link>
-          {onToggleBookmark && (
-            <>
-              <span className={styles.metaSep} aria-hidden="true">·</span>
-              <button
-                type="button"
-                className={styles.metaAction}
-                data-active={bookmarked ? 'true' : undefined}
-                aria-pressed={bookmarked}
-                aria-label={bookmarked ? `Remove ${item.title} from saved` : `Save ${item.title}`}
-                onClick={() => onToggleBookmark(item)}
-              >
-                <Bookmark
-                  size={11}
-                  fill={bookmarked ? 'currentColor' : 'none'}
-                  aria-hidden="true"
-                />
-                <span>{bookmarked ? 'saved' : 'save'}</span>
-              </button>
-            </>
-          )}
-          {onToggleRead && (
-            <>
-              <span className={styles.metaSep} aria-hidden="true">·</span>
-              <button
-                type="button"
-                className={styles.metaAction}
-                data-active={isRead ? 'true' : undefined}
-                aria-pressed={isRead}
-                aria-label={isRead ? `Mark ${item.title} unread` : `Mark ${item.title} read`}
-                onClick={() => onToggleRead(item.id)}
-              >
-                <Check size={11} aria-hidden="true" />
-                <span>{isRead ? 'read' : 'mark read'}</span>
-              </button>
-            </>
-          )}
-          {(isHidden ? onUnhide : onHide) && (
-            <>
-              <span className={styles.metaSep} aria-hidden="true">·</span>
-              <button
-                type="button"
-                className={styles.metaAction}
-                aria-label={isHidden ? `Unhide ${item.title}` : `Hide ${item.title}`}
-                onClick={() => (isHidden ? onUnhide?.(item) : onHide?.(item))}
-              >
-                {isHidden ? 'unhide' : 'hide'}
-              </button>
-            </>
-          )}
-          {shotUrl && !thumbFailed && (
+          <StoryMeta item={item} onMarkRead={onMarkRead} />
+          <StoryActions
+            item={item}
+            bookmarked={bookmarked}
+            isRead={isRead}
+            isHidden={isHidden}
+            onToggleBookmark={onToggleBookmark}
+            onToggleRead={onToggleRead}
+            onHide={onHide}
+            onUnhide={onUnhide}
+          />
+          {availableShot && (
             <button
               type="button"
               className={styles.desktopPreviewBtn}
@@ -303,82 +202,10 @@ function NewsItemComponent({
           )}
         </div>
 
-        {shotUrl && !thumbFailed && mobileView === 'previews' && (
-          <button
-            type="button"
-            className={styles.inlinePreview}
-            data-loaded={thumbLoaded || undefined}
-            aria-label={`Show page preview: ${item.title}`}
-            onClick={(e) => handleOpenPreview(e, 'mobile_inline_preview')}
-          >
-            <Image
-              src={shotUrl}
-              alt=""
-              width={640}
-              height={360}
-              loading={isAboveFold ? 'eager' : 'lazy'}
-              fetchPriority={isAboveFold ? 'high' : undefined}
-              decoding="async"
-              data-loaded={thumbLoaded || undefined}
-              className={styles.inlinePreviewImg}
-              onLoad={(e) => {
-                setLoadedShotUrl(shotUrl);
-                if (isMobileViewport()) {
-                  const src = item.shot ? (item.shot_source ?? 'agent') : 'derived';
-                  const ms = resourceLoadMs(e.currentTarget.currentSrc || shotUrl);
-                  if (ms !== null) recordPreviewLoad(src, ms);
-                }
-              }}
-              onError={() => {
-                setFailedShotUrl(shotUrl);
-                if (isMobileViewport()) {
-                  const src = item.shot ? (item.shot_source ?? 'agent') : 'derived';
-                  recordPreviewError(src);
-                }
-                if (!isSelfPost) requestMissingScreenshot(item.url);
-              }}
-            />
-          </button>
-        )}
+        {mobileView === 'previews' && thumbnail}
       </div>
 
-      {shotUrl && !thumbFailed && mobileView === 'compact' && (
-        <button
-          type="button"
-          className={styles.compactThumb}
-          data-loaded={thumbLoaded || undefined}
-          aria-label={`Show page preview: ${item.title}`}
-          onClick={(e) => handleOpenPreview(e, 'mobile_compact_thumb')}
-        >
-          <Image
-            src={shotUrl}
-            alt=""
-            width={96}
-            height={54}
-            loading={isAboveFold ? 'eager' : 'lazy'}
-            fetchPriority={isAboveFold ? 'high' : undefined}
-            decoding="async"
-            data-loaded={thumbLoaded || undefined}
-            className={styles.compactThumbImg}
-            onLoad={(e) => {
-              setLoadedShotUrl(shotUrl);
-              if (isMobileViewport()) {
-                const src = item.shot ? (item.shot_source ?? 'agent') : 'derived';
-                const ms = resourceLoadMs(e.currentTarget.currentSrc || shotUrl);
-                if (ms !== null) recordPreviewLoad(src, ms);
-              }
-            }}
-            onError={() => {
-              setFailedShotUrl(shotUrl);
-              if (isMobileViewport()) {
-                const src = item.shot ? (item.shot_source ?? 'agent') : 'derived';
-                recordPreviewError(src);
-              }
-              if (!isSelfPost) requestMissingScreenshot(item.url);
-            }}
-          />
-        </button>
-      )}
+      {mobileView === 'compact' && thumbnail}
     </li>
   );
 }
@@ -386,3 +213,189 @@ function NewsItemComponent({
 const NewsItem = memo(NewsItemComponent);
 
 export default NewsItem;
+
+function StoryActions({ item, bookmarked, isRead, isHidden, onToggleBookmark, onToggleRead, onHide, onUnhide }: Pick<
+  NewsItemProps, 'item' | 'bookmarked' | 'isRead' | 'isHidden' | 'onToggleBookmark' | 'onToggleRead' | 'onHide' | 'onUnhide'
+>) {
+  return (
+    <>
+      {onToggleBookmark && (
+        <>
+          <span className={styles.metaSep} aria-hidden="true">·</span>
+          <button
+            type="button"
+            className={styles.metaAction}
+            data-active={bookmarked ? 'true' : undefined}
+            aria-pressed={bookmarked}
+            aria-label={bookmarked ? `Remove ${item.title} from saved` : `Save ${item.title}`}
+            onClick={() => onToggleBookmark(item)}
+          >
+            <Bookmark
+              size={11}
+              fill={bookmarked ? 'currentColor' : 'none'}
+              aria-hidden="true"
+            />
+            <span>{bookmarked ? 'saved' : 'save'}</span>
+          </button>
+        </>
+      )}
+      {onToggleRead && (
+        <>
+          <span className={styles.metaSep} aria-hidden="true">·</span>
+          <button
+            type="button"
+            className={styles.metaAction}
+            data-active={isRead ? 'true' : undefined}
+            aria-pressed={isRead}
+            aria-label={isRead ? `Mark ${item.title} unread` : `Mark ${item.title} read`}
+            onClick={() => onToggleRead(item.id)}
+          >
+            <Check size={11} aria-hidden="true" />
+            <span>{isRead ? 'read' : 'mark read'}</span>
+          </button>
+        </>
+      )}
+      {(isHidden ? onUnhide : onHide) && (
+        <>
+          <span className={styles.metaSep} aria-hidden="true">·</span>
+          <button
+            type="button"
+            className={styles.metaAction}
+            aria-label={isHidden ? `Unhide ${item.title}` : `Hide ${item.title}`}
+            onClick={() => (isHidden ? onUnhide?.(item) : onHide?.(item))}
+          >
+            {isHidden ? 'unhide' : 'hide'}
+          </button>
+        </>
+      )}
+    </>
+  );
+}
+
+function StoryTitle({ item, openInNewTab, onMarkRead }: Pick<NewsItemProps, 'item' | 'openInNewTab' | 'onMarkRead'>) {
+  const isSelfPost = isHnItemUrl(item.url);
+  const url = isSelfPost ? `/item?id=${item.id}` : item.url!;
+  const domain = item.domain || 'news.ycombinator.com';
+  const linkTarget = !isSelfPost && openInNewTab ? '_blank' : undefined;
+  const linkRel = !isSelfPost && openInNewTab ? 'noopener noreferrer' : undefined;
+  return (
+    <div className={styles.titleRow}>
+      <h2 className={styles.titleHeading}>
+        <Link
+          href={url}
+          className={styles.title}
+          target={linkTarget}
+          rel={linkRel}
+          onClick={() => {
+            onMarkRead?.(item.id);
+            clarityTag('last_opened_domain', domain);
+            clarityEvent('story_open');
+          }}
+        >
+          {item.title}
+        </Link>
+      </h2>
+      {domain !== 'news.ycombinator.com' ? (
+        <Link
+          href={`/from?site=${encodeURIComponent(domain)}`}
+          prefetch={false}
+          className={styles.domainLink}
+          onClick={() => clarityEvent('domain_filter_open')}
+        >
+          ({domain})
+        </Link>
+      ) : (
+        <span className={styles.domain}>({domain})</span>
+      )}
+    </div>
+  );
+}
+
+function Thumbnail({ item, shotUrl, compact, aboveFold, onOpen, onFailure }: {
+  item: HNItem;
+  shotUrl: string;
+  compact: boolean;
+  aboveFold: boolean;
+  onOpen: NewsItemProps['onOpenLightbox'];
+  onFailure: (url: string) => void;
+}) {
+  const [loadedShotUrl, setLoadedShotUrl] = useState<string | null>(null);
+  const thumbLoaded = loadedShotUrl === shotUrl;
+  const source = item.shot_source ?? 'agent';
+  return (
+    <button
+      type="button"
+      className={compact ? styles.compactThumb : styles.inlinePreview}
+      data-loaded={thumbLoaded || undefined}
+      aria-label={`Show page preview: ${item.title}`}
+      onClick={(e) => onOpen(item.id, e.currentTarget, e.detail === 0,
+        compact ? 'mobile_compact_thumb' : 'mobile_inline_preview')}
+    >
+      <Image
+        src={shotUrl}
+        alt=""
+        width={compact ? 96 : 640}
+        height={compact ? 54 : 360}
+        loading={aboveFold ? 'eager' : 'lazy'}
+        fetchPriority={aboveFold ? 'high' : undefined}
+        decoding="async"
+        data-loaded={thumbLoaded || undefined}
+        className={compact ? styles.compactThumbImg : styles.inlinePreviewImg}
+        onLoad={(e) => {
+          setLoadedShotUrl(shotUrl);
+          if (!isMobileViewport()) return;
+          const ms = resourceLoadMs(e.currentTarget.currentSrc || shotUrl);
+          if (ms !== null) recordPreviewLoad(source, ms);
+        }}
+        onError={() => {
+          onFailure(shotUrl);
+          if (isMobileViewport()) recordPreviewError(source);
+          if (!isHnItemUrl(item.url)) requestMissingScreenshot(item.url);
+        }}
+      />
+    </button>
+  );
+}
+
+function StoryMeta({ item, onMarkRead }: Pick<NewsItemProps, 'item' | 'onMarkRead'>) {
+  const points = item.points || 0;
+  const user = item.user || 'unknown';
+  const comments = item.comments_count;
+
+  const commentsUrl = `/item?id=${item.id}`;
+  const userUrl = `/user?id=${encodeURIComponent(user)}`;
+  return (
+    <>
+      <span className={styles.metaPoints}>
+        <Triangle size={10} fill="currentColor" aria-hidden="true" />
+        {points} {points === 1 ? 'point' : 'points'}
+      </span>
+      <span className={styles.metaSep} aria-hidden="true">·</span>
+      <span className={styles.metaBy}>
+        by{' '}
+        <Link
+          href={userUrl}
+          prefetch={false}
+          className={styles.metaLink}
+          onClick={() => clarityEvent('user_profile_open')}
+        >
+          {user}
+        </Link>
+      </span>
+      <span className={styles.metaSep} aria-hidden="true">·</span>
+      <span className={styles.metaTime}>{item.time_ago}</span>
+      <span className={styles.metaSep} aria-hidden="true">·</span>
+      <Link
+        href={commentsUrl}
+        prefetch={false}
+        className={styles.metaLink}
+        onClick={() => {
+          onMarkRead?.(item.id);
+          clarityEvent('comments_open');
+        }}
+      >
+        {comments} {comments === 1 ? 'comment' : 'comments'}
+      </Link>
+    </>
+  );
+}

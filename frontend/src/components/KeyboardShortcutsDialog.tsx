@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
+import { useDialogBackdrop } from '@/hooks/useDialogBackdrop';
 import styles from './KeyboardShortcutsDialog.module.css';
 
 interface KeyboardShortcutsDialogProps {
@@ -47,7 +48,7 @@ export default function KeyboardShortcutsDialog({
 }: KeyboardShortcutsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
-  const backdropPointerDownRef = useRef(false);
+  useDialogBackdrop(dialogRef);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -80,15 +81,6 @@ export default function KeyboardShortcutsDialog({
       }}
       onClose={() => {
         if (open) handleClose();
-      }}
-      onPointerDown={(e) => {
-        backdropPointerDownRef.current = e.target === e.currentTarget;
-      }}
-      onClick={(e) => {
-        if (backdropPointerDownRef.current && e.target === e.currentTarget) {
-          handleClose();
-        }
-        backdropPointerDownRef.current = false;
       }}
     >
       <div className={styles.inner}>

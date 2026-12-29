@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { usePages } from '@/hooks/usePages';
+import { useCallback, useEffect } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Calendar, ChevronLeft, ChevronRight } from 'lucide-react';
 import StoryList from '@/components/StoryList';
@@ -58,57 +59,17 @@ export default function PastView() {
   const rawDay = searchParams.get('day');
   const day = rawDay ? clampDay(rawDay, today) : yesterday;
 
-  const [stories, setStories] = useState<HNItem[]>([]);
-  const [page, setPage] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const loadingMoreRef = useRef(false);
-  const loadMoreAbortRef = useRef<AbortController | null>(null);
-  const activeDayRef = useRef(day);
-
   useEffect(() => {
     initClarity();
     clarityEvent('past_page_view');
   }, []);
 
-  useEffect(() => {
-    activeDayRef.current = day;
-    loadMoreAbortRef.current?.abort();
-    loadMoreAbortRef.current = null;
-    loadingMoreRef.current = false;
-    let cancelled = false;
-    const controller = new AbortController();
-
-    async function loadInitial() {
-      setLoadingMore(false);
-      setLoading(true);
-      setError(null);
-      setStories([]);
-      setPage(0);
-      setHasMore(false);
-      try {
-        const res = await getPastStories(day, 0, controller.signal);
-        if (cancelled) return;
-        setStories(res.items);
-        setHasMore(res.hasMore);
-        setPage(0);
-      } catch (err) {
-        if (cancelled || controller.signal.aborted) return;
-        console.error('Failed to load past stories:', err);
-        setError('Could not load stories for this date from the HN archive.');
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-
-    loadInitial();
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
+  const load = useCallback(async (page: number, signal: AbortSignal) => {
+    const res = await getPastStories(day, page, signal);
+    return { items: res.items, next: res.hasMore ? page + 1 : null };
   }, [day]);
+  const { items: stories, hasMore, loading, loadingMore, error, loadMore: handleLoadMore } =
+    usePages(load, 'Could not load stories for this date from the HN archive.');
 
   const navigateDay = useCallback(
     (nextDay: string) => {
@@ -119,37 +80,6 @@ export default function PastView() {
     },
     [day, router, today]
   );
-
-  const handleLoadMore = useCallback(async () => {
-    if (loadingMoreRef.current || !hasMore) return;
-    loadingMoreRef.current = true;
-    setLoadingMore(true);
-    const controller = new AbortController();
-    loadMoreAbortRef.current = controller;
-    const targetDay = activeDayRef.current;
-    const nextPage = page + 1;
-    try {
-      const res = await getPastStories(targetDay, nextPage, controller.signal);
-      if (activeDayRef.current !== targetDay || controller.signal.aborted) return;
-      setStories((prev) => {
-        const seen = new Set(prev.map((s) => s.id));
-        const additions = res.items.filter((s) => !seen.has(s.id));
-        return [...prev, ...additions];
-      });
-      setPage(nextPage);
-      setHasMore(res.hasMore);
-    } catch (err) {
-      if (!controller.signal.aborted) {
-        console.error('Failed to load more past stories:', err);
-        setHasMore(false);
-      }
-    } finally {
-      if (activeDayRef.current === targetDay) {
-        loadingMoreRef.current = false;
-        setLoadingMore(false);
-      }
-    }
-  }, [hasMore, page]);
 
   const prevDay = shiftUtcDay(day, -1);
   const nextDay = shiftUtcDay(day, 1);
@@ -226,7 +156,7 @@ export default function PastView() {
         </div>
       </div>
 
-      {loading ? (
+      {loading && !loadingMore ? (
         <div className={styles.status} role="status" aria-live="polite">
           Loading top stories from {day}...
         </div>

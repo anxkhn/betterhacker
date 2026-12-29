@@ -2,19 +2,10 @@
 
 import { useEffect, useState, useCallback, useRef } from "react";
 import styles from "../app/page.module.css";
-import {
-  HNFeedType,
-  HNItem,
-  getFeedStoryIds,
-  getItem,
-  getStoriesFromIds,
-} from "@/hn-api";
-import { R2_STORIES_JSON_URL, feedJsonUrl } from "@/config";
-import { shotKeyForUrl } from "@/shot-key";
+import { HNFeedType, HNItem, getItem } from "@/hn-api";
 import StoryList from "@/components/StoryList";
-import { clarityTag, initClarity } from "@/lib/clarity";
+import { attachShotAsync, BATCH_SIZE, fetchInitialFeed, subscribeToSnapshots } from "@/lib/feed";
 
-const BATCH_SIZE = 30;
 const WAVE_SIZE = 25;
 const PRELOAD_DELAY_MS = 120;
 
@@ -26,42 +17,6 @@ const LOADING_LABELS: Record<HNFeedType, string> = {
   show: "Loading Show HN...",
   jobs: "Loading jobs...",
 };
-
-function dedupeById(stories: HNItem[]): HNItem[] {
-  const seen = new Set<number>();
-  const unique: HNItem[] = [];
-  for (const story of stories) {
-    if (!story || typeof story.id !== 'number' || seen.has(story.id)) continue;
-    seen.add(story.id);
-    unique.push(story);
-  }
-  return unique;
-}
-
-function buildShotMap(items: unknown): Map<number, string> {
-  const map = new Map<number, string>();
-  if (!Array.isArray(items)) return map;
-  for (const item of items) {
-    if (
-      item &&
-      typeof item === 'object' &&
-      typeof (item as HNItem).id === 'number' &&
-      typeof (item as HNItem).shot === 'string' &&
-      (item as HNItem).shot
-    ) {
-      map.set((item as HNItem).id, (item as HNItem).shot as string);
-    }
-  }
-  return map;
-}
-
-async function attachShotAsync(item: HNItem, shotById: Map<number, string>): Promise<HNItem> {
-  const existing = shotById.get(item.id);
-  if (existing) return { ...item, shot: existing };
-  if (item.shot || !item.url) return item;
-  const derived = await shotKeyForUrl(item.url);
-  return derived ? { ...item, shot: derived } : item;
-}
 
 interface CachedFeed {
   r2Stories: HNItem[];
@@ -93,7 +48,7 @@ function sameStoryList(prev: HNItem[], next: HNItem[]): boolean {
   return true;
 }
 
-export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
+function useFeedData(feed: HNFeedType) {
   const initialCached = feedCache.get(feed);
   const [r2Stories, setR2Stories] = useState<HNItem[]>(
     () => initialCached?.r2Stories ?? []
@@ -110,8 +65,8 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
     () => initialCached?.preloadTotal ?? 0
   );
   const [preloading, setPreloading] = useState(false);
-  const [loading, setLoading] = useState(() => !initialCached);
   const [initialReady, setInitialReady] = useState(false);
+  const loading = !initialReady && !initialCached;
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -122,9 +77,7 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
   // walk the whole ranking without any user scrolling.
   const loadingMoreRef = useRef(false);
   const apiStoriesRef = useRef<HNItem[]>([]);
-  const loadedIdsRef = useRef<Set<number>>(
-    new Set(initialCached?.r2Stories.map((s) => s.id) ?? [])
-  );
+  const loadedIdsRef = useRef(new Set<number>());
   const remainingIdsRef = useRef<number[]>(initialCached?.remainingIds ?? []);
   const shotByIdRef = useRef<Map<number, string>>(
     initialCached?.shotById ?? new Map()
@@ -142,100 +95,15 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
     initialReadyRef.current = false;
 
     const cached = reloadKey === 0 ? feedCache.get(feed) : undefined;
+    loadedIdsRef.current = new Set(cached?.r2Stories.map((story) => story.id));
 
     async function loadInitial() {
       setInitialReady(false);
       setLoadingMore(false);
-      if (!cached) {
-        setLoading(true);
-      }
       setError(null);
-
-      // The pre-cached feed JSON and the live feed ranking are independent, so
-      // request them concurrently rather than one after the other.
-      const jsonUrl = feedJsonUrl(feed);
-      const [r2Result, idsResult] = await Promise.allSettled([
-        fetch(jsonUrl, {
-          cache: 'no-cache',
-          signal: controller.signal,
-        }).then(res => {
-          if (!res.ok) throw new Error(`${jsonUrl} responded ${res.status}`);
-          return res.json();
-        }),
-        getFeedStoryIds(feed, controller.signal),
-      ]);
-      if (cancelled) return;
-
-      let ids: number[] = [];
-      let apiFailed = false;
-      if (idsResult.status === 'fulfilled') {
-        ids = idsResult.value;
-      } else {
-        apiFailed = true;
-        console.error('Failed to load story IDs:', idsResult.reason);
-      }
-
-      let stories: HNItem[] = [];
-      let r2Failed = true;
-      if (r2Result.status === 'fulfilled' && Array.isArray(r2Result.value)) {
-        stories = r2Result.value;
-        r2Failed = false;
-      } else {
-        console.log(`Feed JSON (${jsonUrl}) not available, will use HN API`);
-      }
-
-      // Fallback to the HN API if the feed JSON failed or returned empty. Only
-      // await the first batch so initial paint stays fast; the background
-      // preloader hydrates the remaining ranking afterwards. For secondary
-      // feeds, cross-match any screenshots already captured in stories.json.
-      let shotById = new Map<number, string>();
-      let usedHnFallback = false;
-      if (stories.length === 0 && ids.length > 0) {
-        const [fallbackItemsResult, topJsonResult] = await Promise.allSettled([
-          getStoriesFromIds(ids.slice(0, BATCH_SIZE), controller.signal),
-          feed !== 'top'
-            ? fetch(R2_STORIES_JSON_URL, {
-                cache: 'no-cache',
-                signal: controller.signal,
-              }).then(res => {
-                if (!res.ok) throw new Error(`stories.json responded ${res.status}`);
-                return res.json();
-              })
-            : Promise.resolve(null),
-        ]);
-        if (cancelled) return;
-
-        if (topJsonResult.status === 'fulfilled' && topJsonResult.value) {
-          shotById = buildShotMap(topJsonResult.value);
-        }
-
-        if (fallbackItemsResult.status === 'fulfilled') {
-          stories = await Promise.all(
-            fallbackItemsResult.value.map(item => attachShotAsync(item, shotById))
-          );
-          if (cancelled || generationRef.current !== gen) return;
-          usedHnFallback = stories.length > 0;
-        } else if (!controller.signal.aborted) {
-          apiFailed = true;
-          console.error('Failed to load stories from HN API:', fallbackItemsResult.reason);
-        }
-      }
-
-      if (!r2Failed && stories.length > 0) {
-        initClarity();
-        const isAzure =
-          jsonUrl.startsWith('/') ||
-          jsonUrl.includes('blob.core.windows.net') ||
-          jsonUrl.includes('azure');
-        clarityTag('feed_source', isAzure ? 'azure' : 'r2');
-        clarityTag('feed_type', feed);
-      } else if (usedHnFallback) {
-        initClarity();
-        clarityTag('feed_source', 'hn_api_fallback');
-        clarityTag('feed_type', feed);
-      }
-
-      const uniqueStories = dedupeById(stories);
+      const result = await fetchInitialFeed(feed, controller.signal);
+      if (!result || cancelled || generationRef.current !== gen) return;
+      const { uniqueStories, ids, shotById, usedHnFallback, r2Failed, apiFailed } = result;
       // Keep the cached full snapshot on refresh failure (or if an R2 outage
       // falls back to a smaller first batch than what is already on screen).
       if (
@@ -245,7 +113,6 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
           (usedHnFallback && uniqueStories.length < cached.r2Stories.length))
       ) {
         initialReadyRef.current = true;
-        setLoading(false);
         setInitialReady(true);
         return;
       }
@@ -282,7 +149,6 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
         setError('Could not reach the story feed or the Hacker News API.');
       }
       initialReadyRef.current = true;
-      setLoading(false);
       setInitialReady(true);
     }
 
@@ -367,17 +233,21 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
           );
           if (cancelled || generationRef.current !== gen) return;
 
-          const fresh: HNItem[] = [];
+          const retryItems: HNItem[] = [];
           for (const result of results) {
             if (result.status === 'fulfilled') {
               const item = result.value;
               if (item !== null && !loadedIdsRef.current.has(item.id)) {
                 loadedIdsRef.current.add(item.id);
-                fresh.push(await attachShotAsync(item, shotByIdRef.current));
+                retryItems.push(item);
               }
             }
           }
 
+          const fresh = await Promise.all(
+            retryItems.map(item => attachShotAsync(item, shotByIdRef.current))
+          );
+          if (cancelled || generationRef.current !== gen) return;
           if (fresh.length > 0) {
             const next = [...apiStoriesRef.current, ...fresh];
             apiStoriesRef.current = next;
@@ -434,7 +304,7 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
         const result = results[i];
         if (result.status === 'fulfilled') {
           if (result.value !== null) {
-            validItems.push(await attachShotAsync(result.value, shotByIdRef.current));
+            validItems.push(result.value);
           }
         } else {
           console.error(`Error fetching item ${nextIds[i]}:`, result.reason);
@@ -451,7 +321,11 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
         }
       }
 
-      const fresh = validItems.filter(item => !loadedIdsRef.current.has(item.id));
+      const hydrated = await Promise.all(
+        validItems.map(item => attachShotAsync(item, shotByIdRef.current))
+      );
+      if (generationRef.current !== gen) return;
+      const fresh = hydrated.filter(item => !loadedIdsRef.current.has(item.id));
       for (const item of fresh) loadedIdsRef.current.add(item.id);
 
       if (fresh.length > 0) {
@@ -471,7 +345,7 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
     } finally {
       if (generationRef.current === gen) {
         loadingMoreRef.current = false;
-        setLoadingMore(false);
+        setLoadingMore(loadingMoreRef.current);
       }
     }
   }, []);
@@ -485,68 +359,58 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
     setReloadKey(key => key + 1);
   }, [feed]);
 
-  // Feed JSON snapshots are republished whenever a capture completes, so
-  // re-read the active feed periodically. Without this, screenshots finished
-  // after page load never appear until a manual reload. Cheap: edge-cached for 60s.
-  useEffect(() => {
-    if (loading) return;
-    let cancelled = false;
-    const jsonUrl = feedJsonUrl(feed);
-
-    const id = window.setInterval(async () => {
-      if (document.hidden) return;
-      try {
-        const res = await fetch(jsonUrl, { cache: 'no-cache' });
-        if (!res.ok) return;
-        const fresh = await res.json();
-        if (cancelled || !Array.isArray(fresh) || fresh.length === 0) return;
-
-        const uniqueFresh = dedupeById(fresh as HNItem[]);
-        if (uniqueFresh.length === 0) return;
-
-        let hasNewIds = false;
-        for (const story of uniqueFresh) {
-          if (!loadedIdsRef.current.has(story.id)) {
-            loadedIdsRef.current.add(story.id);
-            hasNewIds = true;
-          }
-        }
-        if (hasNewIds) {
-          const filteredRemaining = remainingIdsRef.current.filter(
-            storyId => !loadedIdsRef.current.has(storyId)
-          );
-          if (filteredRemaining.length !== remainingIdsRef.current.length) {
-            remainingIdsRef.current = filteredRemaining;
-            setRemainingIds(filteredRemaining);
-          }
-        }
-
-        const freshIds = new Set(uniqueFresh.map(story => story.id));
-        const filteredApi = apiStoriesRef.current.filter(story => !freshIds.has(story.id));
-        if (filteredApi.length !== apiStoriesRef.current.length) {
-          apiStoriesRef.current = filteredApi;
-          setApiStories(filteredApi);
-        }
-
-        const prevCached = feedCache.get(feed);
-        feedCache.set(feed, {
-          r2Stories: uniqueFresh,
-          remainingIds: remainingIdsRef.current,
-          preloadTotal: prevCached?.preloadTotal ?? uniqueFresh.length,
-          shotById: shotByIdRef.current,
-        });
-
-        setR2Stories(prev => (sameStoryList(prev, uniqueFresh) ? prev : uniqueFresh));
-      } catch {
-        // Transient; the next tick will retry.
+  const mergeSnapshot = useCallback((uniqueFresh: HNItem[]) => {
+    let hasNewIds = false;
+    for (const story of uniqueFresh) {
+      if (!loadedIdsRef.current.has(story.id)) {
+        loadedIdsRef.current.add(story.id);
+        hasNewIds = true;
       }
-    }, 300_000);
+    }
+    if (hasNewIds) {
+      const filteredRemaining = remainingIdsRef.current.filter(
+        storyId => !loadedIdsRef.current.has(storyId)
+      );
+      if (filteredRemaining.length !== remainingIdsRef.current.length) {
+        remainingIdsRef.current = filteredRemaining;
+        setRemainingIds(filteredRemaining);
+      }
+    }
 
-    return () => {
-      cancelled = true;
-      window.clearInterval(id);
-    };
-  }, [feed, loading]);
+    const freshIds = new Set(uniqueFresh.map(story => story.id));
+    const filteredApi = apiStoriesRef.current.filter(story => !freshIds.has(story.id));
+    if (filteredApi.length !== apiStoriesRef.current.length) {
+      apiStoriesRef.current = filteredApi;
+      setApiStories(filteredApi);
+    }
+
+    const prevCached = feedCache.get(feed);
+    feedCache.set(feed, {
+      r2Stories: uniqueFresh,
+      remainingIds: remainingIdsRef.current,
+      preloadTotal: prevCached?.preloadTotal ?? uniqueFresh.length,
+      shotById: shotByIdRef.current,
+    });
+
+    setR2Stories(prev => (sameStoryList(prev, uniqueFresh) ? prev : uniqueFresh));
+  }, [feed]);
+
+  // Refresh periodically so captures finished after page load become visible.
+  useEffect(() => {
+    if (!loading) return subscribeToSnapshots(feed, mergeSnapshot);
+  }, [feed, loading, mergeSnapshot]);
+
+  return {
+    loading, error, handleRetry, r2Stories, apiStories, loadMoreFromApi, loadingMore,
+    hasMore: initialReady && remainingIds.length > 0, preloadTotal, preloading,
+  };
+}
+
+export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
+  const {
+    loading, error, handleRetry, r2Stories, apiStories, loadMoreFromApi, loadingMore,
+    hasMore, preloadTotal, preloading,
+  } = useFeedData(feed);
 
   if (loading) {
     return (
@@ -591,7 +455,7 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
         apiStories={apiStories}
         onLoadMore={loadMoreFromApi}
         loadingMore={loadingMore}
-        hasMore={initialReady && remainingIds.length > 0}
+        hasMore={hasMore}
         totalAvailable={preloadTotal}
         preloading={preloading}
       />

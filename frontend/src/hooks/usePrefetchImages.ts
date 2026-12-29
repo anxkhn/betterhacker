@@ -68,22 +68,18 @@ export function usePrefetchImages(
       });
     }
 
-    async function runPool() {
-      let index = 0;
-      const concurrency = 4;
-      await Promise.all(
-        Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
-          while (!cancelled && index < queue.length) {
-            const url = queue[index++];
-            if (succeededUrls.has(url) || inFlightUrls.has(url)) continue;
-            await loadOne(url);
-          }
-        })
-      );
+    let index = 0;
+    function loadNext() {
+      while (!cancelled && index < queue.length) {
+        const url = queue[index++];
+        if (succeededUrls.has(url) || inFlightUrls.has(url)) continue;
+        void loadOne(url).then(loadNext);
+        return;
+      }
     }
 
     const timer = window.setTimeout(() => {
-      if (!cancelled) void runPool();
+      for (let worker = 0; worker < 4; worker++) loadNext();
     }, 100);
 
     return () => {

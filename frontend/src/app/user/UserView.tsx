@@ -1,9 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { usePages } from '@/hooks/usePages';
+import { useCallback, useEffect, useState } from 'react';
+import DiscussionNav from '@/components/DiscussionNav';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { ArrowUpRight, Calendar, FileText, Triangle } from 'lucide-react';
+import { Calendar, FileText, Triangle } from 'lucide-react';
 import {
   type HNSubmission,
   type HNUser,
@@ -22,40 +24,11 @@ type ActivityTab = 'all' | 'stories' | 'comments';
 
 const PAGE_SIZE = 20;
 
-function mergeUniqueSubmissions(
-  prev: HNSubmission[],
-  next: HNSubmission[]
-): HNSubmission[] {
-  const seen = new Set(prev.map((entry) => entry.id));
-  const merged = [...prev];
-  for (const entry of next) {
-    if (!seen.has(entry.id)) {
-      seen.add(entry.id);
-      merged.push(entry);
-    }
-  }
-  return merged;
-}
-
 export default function UserView() {
   const searchParams = useSearchParams();
   const userId = (searchParams.get('id') ?? '').trim();
 
-  const settings = useSettings();
-  const [user, setUser] = useState<HNUser | null>(null);
-  const [loadingUser, setLoadingUser] = useState(true);
-  const [userError, setUserError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
-
-  const [tab, setTab] = useState<ActivityTab>('all');
-  const [items, setItems] = useState<HNSubmission[]>([]);
-  const [loadingItems, setLoadingItems] = useState(false);
-  const [itemsError, setItemsError] = useState<string | null>(null);
-  const [offset, setOffset] = useState(0);
-  const [algoliaPage, setAlgoliaPage] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const loadMoreAbortRef = useRef<AbortController | null>(null);
-
   useEffect(() => {
     initClarity();
     if (userId) {
@@ -64,164 +37,43 @@ export default function UserView() {
     }
   }, [userId]);
 
+  return <Profile key={`${userId}:${reloadKey}`} userId={userId} retry={() => setReloadKey((k) => k + 1)} />;
+}
+
+function Profile({ userId, retry }: { userId: string; retry: () => void }) {
+  const [user, setUser] = useState<HNUser | null>(null);
+  const [userError, setUserError] = useState<string | null>(null);
+
   useEffect(() => {
     if (!userId) return;
-
-    let cancelled = false;
     const controller = new AbortController();
-    loadMoreAbortRef.current?.abort();
-
-    async function loadUser() {
-      setUser(null);
-      setLoadingUser(true);
-      setUserError(null);
-      setTab('all');
-      setItems([]);
-      setHasMore(false);
-      try {
-        const profile = await getUser(userId, controller.signal);
-        if (cancelled) return;
-        if (!profile) {
-          setUser(null);
-          setUserError(`User "${userId}" was not found.`);
-        } else {
-          setUser(profile);
-          document.title = `${profile.id} · BetterHacker`;
-        }
-      } catch (err) {
-        if (cancelled || controller.signal.aborted) return;
-        console.error('Failed to load user:', err);
-        setUserError('Could not load this user profile from Hacker News.');
-      } finally {
-        if (!cancelled) setLoadingUser(false);
-      }
-    }
-
-    void loadUser();
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [userId, reloadKey]);
-
-  // Load initial page of items when user or tab changes
-  useEffect(() => {
-    if (!user) return;
-    let cancelled = false;
-    const controller = new AbortController();
-    loadMoreAbortRef.current?.abort();
-
-    async function loadFirstPage() {
-      setLoadingItems(true);
-      setItemsError(null);
-      setItems([]);
-      setHasMore(false);
-
-      try {
-        if (tab === 'all') {
-          const slice = user!.submitted.slice(0, PAGE_SIZE);
-          const fetched = await getRawSubmissions(slice, controller.signal);
-          if (cancelled) return;
-          setItems(fetched);
-          setOffset(slice.length);
-          setHasMore(slice.length < user!.submitted.length);
-        } else {
-          const tags =
-            tab === 'stories'
-              ? `story,author_${user!.id}`
-              : `comment,author_${user!.id}`;
-          const res = await searchHN({
-            tags,
-            sort: 'date',
-            page: 0,
-            hitsPerPage: PAGE_SIZE,
-            signal: controller.signal,
-          });
-          if (cancelled) return;
-          setItems(res.hits);
-          setAlgoliaPage(1);
-          setHasMore(res.page + 1 < res.nbPages);
-        }
-      } catch (err) {
-        if (cancelled || controller.signal.aborted) return;
-        console.error('Failed to load user submissions:', err);
-        setItemsError('Could not load recent activity.');
-      } finally {
-        if (!cancelled) setLoadingItems(false);
-      }
-    }
-
-    loadFirstPage();
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-      loadMoreAbortRef.current?.abort();
-    };
-  }, [user, tab]);
-
-  const handleLoadMore = useCallback(async () => {
-    if (!user || loadingItems || !hasMore) return;
-    loadMoreAbortRef.current?.abort();
-    const controller = new AbortController();
-    loadMoreAbortRef.current = controller;
-    setLoadingItems(true);
-    setItemsError(null);
-
-    try {
-      if (tab === 'all') {
-        const slice = user.submitted.slice(offset, offset + PAGE_SIZE);
-        const fetched = await getRawSubmissions(slice, controller.signal);
-        if (controller.signal.aborted) return;
-        setItems((prev) => mergeUniqueSubmissions(prev, fetched));
-        const nextOffset = offset + slice.length;
-        setOffset(nextOffset);
-        setHasMore(nextOffset < user.submitted.length);
-      } else {
-        const tags =
-          tab === 'stories'
-            ? `story,author_${user.id}`
-            : `comment,author_${user.id}`;
-        const res = await searchHN({
-          tags,
-          sort: 'date',
-          page: algoliaPage,
-          hitsPerPage: PAGE_SIZE,
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-        setItems((prev) => mergeUniqueSubmissions(prev, res.hits));
-        setAlgoliaPage((p) => p + 1);
-        setHasMore(res.page + 1 < res.nbPages);
-      }
-    } catch (err) {
+    getUser(userId, controller.signal).then((profile) => {
       if (controller.signal.aborted) return;
-      console.error('Failed to load more user submissions:', err);
-      setItemsError('Could not load more items.');
-    } finally {
-      if (!controller.signal.aborted) setLoadingItems(false);
-    }
-  }, [algoliaPage, hasMore, loadingItems, offset, tab, user]);
+      if (!profile) {
+        setUserError(`User "${userId}" was not found.`);
+        return;
+      }
+      setUser(profile);
+      document.title = `${profile.id} · BetterHacker`;
+    }).catch((err) => {
+      if (controller.signal.aborted) return;
+      console.error('Failed to load user:', err);
+      setUserError('Could not load this user profile from Hacker News.');
+    });
+    return () => controller.abort();
+  }, [userId]);
 
   const hnUrl = userId
     ? `https://news.ycombinator.com/user?id=${encodeURIComponent(userId)}`
     : 'https://news.ycombinator.com';
-  const extTarget = settings.openInNewTab ? '_blank' : undefined;
-  const extRel = settings.openInNewTab ? 'noopener noreferrer' : undefined;
 
-  const isLoadingProfile = Boolean(userId) && loadingUser;
+  const isLoadingProfile = userId && !user && !userError;
   const effectiveUserError = !userId ? 'Missing Hacker News username.' : userError;
 
   if (isLoadingProfile) {
     return (
       <div className={styles.page} data-clarity-unmask="true">
-        <div className={styles.topBar}>
-          <Link href="/" className={styles.backLink}>
-            <span aria-hidden="true">←</span>
-            <span>BACK TO FEED</span>
-          </Link>
-        </div>
+        <DiscussionNav styles={styles} />
         <div className={styles.status} role="status" aria-live="polite">
           Loading user profile...
         </div>
@@ -232,29 +84,14 @@ export default function UserView() {
   if (effectiveUserError || !user) {
     return (
       <div className={styles.page} data-clarity-unmask="true">
-        <div className={styles.topBar}>
-          <Link href="/" className={styles.backLink}>
-            <span aria-hidden="true">←</span>
-            <span>BACK TO FEED</span>
-          </Link>
-          {userId && (
-            <a
-              href={hnUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={styles.hnLink}
-            >
-              VIEW ON HN <ArrowUpRight size={13} aria-hidden="true" />
-            </a>
-          )}
-        </div>
+        <DiscussionNav styles={styles} href={userId ? hnUrl : undefined} />
         <div className={styles.errorBox} role="alert">
           <p className={styles.errorText}>{effectiveUserError ?? 'Profile unavailable.'}</p>
           {userId && (
             <button
               type="button"
               className={styles.retryBtn}
-              onClick={() => setReloadKey((k) => k + 1)}
+              onClick={retry}
             >
               RETRY
             </button>
@@ -266,21 +103,7 @@ export default function UserView() {
 
   return (
     <div className={styles.page} data-clarity-unmask="true">
-      <div className={styles.topBar}>
-        <Link href="/" className={styles.backLink}>
-          <span aria-hidden="true">←</span>
-          <span>BACK TO FEED</span>
-        </Link>
-        <a
-          href={hnUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={styles.hnLink}
-          onClick={() => clarityEvent('user_open_hn')}
-        >
-          VIEW ON HN <ArrowUpRight size={13} aria-hidden="true" />
-        </a>
-      </div>
+      <DiscussionNav styles={styles} href={hnUrl} onOpen={() => clarityEvent('user_open_hn')} />
 
       <section className={styles.profileCard}>
         <div className={styles.profileHead}>
@@ -316,158 +139,191 @@ export default function UserView() {
         )}
       </section>
 
-      <section className={styles.activitySection} aria-label="User activity">
-        <div className={styles.activityHeader}>
-          <div className={styles.tabs} role="group" aria-label="Activity filter">
-            {(
-              [
-                ['all', 'All'],
-                ['stories', 'Stories'],
-                ['comments', 'Comments'],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={tab === key}
-                className={styles.tabBtn}
-                data-active={tab === key ? 'true' : undefined}
-                onClick={() => setTab(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {itemsError && (
-          <div className={styles.inlineError} role="alert">
-            {itemsError}
-          </div>
-        )}
-
-        {items.length === 0 && loadingItems ? (
-          <div className={styles.status} role="status" aria-live="polite">
-            Loading activity...
-          </div>
-        ) : items.length === 0 ? (
-          <div className={styles.empty}>No public {tab === 'all' ? 'activity' : tab} found.</div>
-        ) : (
-          <ol className={styles.list}>
-            {items.map((entry) => {
-              const isComment = entry.type === 'comment';
-              return (
-                <li key={entry.id} className={styles.row}>
-                  {isComment ? (
-                    <div className={styles.commentItem}>
-                      <div className={styles.rowMeta}>
-                        <span className={styles.typeBadge}>COMMENT</span>
-                        {entry.time > 0 && (
-                          <span title={formatDate(entry.time)}>
-                            {timeAgo(entry.time)}
-                          </span>
-                        )}
-                        {entry.storyId && (
-                          <>
-                            <span className={styles.sep} aria-hidden="true">·</span>
-                            <span>
-                              on{' '}
-                              <Link
-                                href={`/item?id=${entry.storyId}`}
-                                className={styles.metaLink}
-                              >
-                                {entry.storyTitle || `story #${entry.storyId}`}
-                              </Link>
-                            </span>
-                          </>
-                        )}
-                        <span className={styles.sep} aria-hidden="true">·</span>
-                        <Link
-                          href={`/item?id=${entry.id}`}
-                          className={styles.metaLink}
-                        >
-                          context
-                        </Link>
-                      </div>
-                      {entry.text && (
-                        <HNHtml html={entry.text} className={styles.commentPreview} />
-                      )}
-                    </div>
-                  ) : (
-                    <div className={styles.storyItem}>
-                      <div className={styles.storyTitleRow}>
-                        {entry.url ? (
-                          <a
-                            href={entry.url}
-                            target={extTarget}
-                            rel={extRel}
-                            className={styles.storyTitle}
-                          >
-                            {entry.title || `Item #${entry.id}`}
-                          </a>
-                        ) : (
-                          <Link
-                            href={`/item?id=${entry.id}`}
-                            className={styles.storyTitle}
-                          >
-                            {entry.title || `Item #${entry.id}`}
-                          </Link>
-                        )}
-                        {entry.domain && (
-                          <Link
-                            href={`/from?site=${encodeURIComponent(entry.domain)}`}
-                            className={styles.domainLink}
-                          >
-                            ({entry.domain})
-                          </Link>
-                        )}
-                      </div>
-                      <div className={styles.rowMeta}>
-                        {typeof entry.points === 'number' && (
-                          <>
-                            <span className={styles.statAccent}>
-                              <Triangle size={10} fill="currentColor" aria-hidden="true" />
-                              {entry.points} {entry.points === 1 ? 'point' : 'points'}
-                            </span>
-                            <span className={styles.sep} aria-hidden="true">·</span>
-                          </>
-                        )}
-                        {entry.time > 0 && (
-                          <span title={formatDate(entry.time)}>
-                            {timeAgo(entry.time)}
-                          </span>
-                        )}
-                        <span className={styles.sep} aria-hidden="true">·</span>
-                        <Link
-                          href={`/item?id=${entry.id}`}
-                          className={styles.metaLink}
-                        >
-                          {typeof entry.commentsCount === 'number'
-                            ? `${entry.commentsCount} ${entry.commentsCount === 1 ? 'comment' : 'comments'}`
-                            : 'discussion'}
-                        </Link>
-                      </div>
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ol>
-        )}
-
-        {hasMore && (
-          <div className={styles.loadMoreWrap}>
-            <button
-              type="button"
-              className={styles.loadMoreBtn}
-              disabled={loadingItems}
-              onClick={handleLoadMore}
-            >
-              {loadingItems ? 'LOADING...' : 'LOAD MORE'}
-            </button>
-          </div>
-        )}
-      </section>
+      <Activity user={user} />
     </div>
+  );
+}
+
+function UserResults({ items }: { items: HNSubmission[] }) {
+  const settings = useSettings();
+  const extTarget = settings.openInNewTab ? '_blank' : undefined;
+  const extRel = settings.openInNewTab ? 'noopener noreferrer' : undefined;
+
+  return (
+    <ol className={styles.list}>
+      {items.map((entry) => {
+        const isComment = entry.type === 'comment';
+        return (
+          <li key={entry.id} className={styles.row}>
+            {isComment ? (
+              <div className={styles.commentItem}>
+                <div className={styles.rowMeta}>
+                  <span className={styles.typeBadge}>COMMENT</span>
+                  {entry.time > 0 && (
+                    <span title={formatDate(entry.time)}>
+                      {timeAgo(entry.time)}
+                    </span>
+                  )}
+                  {entry.storyId && (
+                    <>
+                      <span className={styles.sep} aria-hidden="true">·</span>
+                      <span>
+                        on{' '}
+                        <Link
+                          href={`/item?id=${entry.storyId}`}
+                          className={styles.metaLink}
+                        >
+                          {entry.storyTitle || `story #${entry.storyId}`}
+                        </Link>
+                      </span>
+                    </>
+                  )}
+                  <span className={styles.sep} aria-hidden="true">·</span>
+                  <Link
+                    href={`/item?id=${entry.id}`}
+                    className={styles.metaLink}
+                  >
+                    context
+                  </Link>
+                </div>
+                {entry.text && (
+                  <HNHtml html={entry.text} className={styles.commentPreview} />
+                )}
+              </div>
+            ) : (
+              <div className={styles.storyItem}>
+                <div className={styles.storyTitleRow}>
+                  {entry.url ? (
+                    <a
+                      href={entry.url}
+                      target={extTarget}
+                      rel={extRel}
+                      className={styles.storyTitle}
+                    >
+                      {entry.title || `Item #${entry.id}`}
+                    </a>
+                  ) : (
+                    <Link
+                      href={`/item?id=${entry.id}`}
+                      className={styles.storyTitle}
+                    >
+                      {entry.title || `Item #${entry.id}`}
+                    </Link>
+                  )}
+                  {entry.domain && (
+                    <Link
+                      href={`/from?site=${encodeURIComponent(entry.domain)}`}
+                      className={styles.domainLink}
+                    >
+                      ({entry.domain})
+                    </Link>
+                  )}
+                </div>
+                <div className={styles.rowMeta}>
+                  {typeof entry.points === 'number' && (
+                    <>
+                      <span className={styles.statAccent}>
+                        <Triangle size={10} fill="currentColor" aria-hidden="true" />
+                        {entry.points} {entry.points === 1 ? 'point' : 'points'}
+                      </span>
+                      <span className={styles.sep} aria-hidden="true">·</span>
+                    </>
+                  )}
+                  {entry.time > 0 && (
+                    <span title={formatDate(entry.time)}>
+                      {timeAgo(entry.time)}
+                    </span>
+                  )}
+                  <span className={styles.sep} aria-hidden="true">·</span>
+                  <Link
+                    href={`/item?id=${entry.id}`}
+                    className={styles.metaLink}
+                  >
+                    {typeof entry.commentsCount === 'number'
+                      ? `${entry.commentsCount} ${entry.commentsCount === 1 ? 'comment' : 'comments'}`
+                      : 'discussion'}
+                  </Link>
+                </div>
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function Activity({ user }: { user: HNUser }) {
+  const [tab, setTab] = useState<ActivityTab>('all');
+  const load = useCallback(async (cursor: number, signal: AbortSignal) => {
+    if (tab === 'all') {
+      const ids = user.submitted.slice(cursor, cursor + PAGE_SIZE);
+      const items = await getRawSubmissions(ids, signal);
+      const offset = cursor + ids.length;
+      return { items, next: offset < user.submitted.length ? offset : null };
+    }
+    const res = await searchHN({
+      tags: `${tab === 'stories' ? 'story' : 'comment'},author_${user.id}`,
+      sort: 'date', page: cursor, hitsPerPage: PAGE_SIZE, signal,
+    });
+    return { items: res.hits, next: res.page + 1 < res.nbPages ? cursor + 1 : null };
+  }, [user, tab]);
+  const { items, loading: loadingItems, error: itemsError, hasMore, loadMore: handleLoadMore } =
+    usePages(load, 'Could not load recent activity.', 'Could not load more items.');
+
+  return (
+    <section className={styles.activitySection} aria-label="User activity">
+      <div className={styles.activityHeader}>
+        <div className={styles.tabs} role="group" aria-label="Activity filter">
+          {(
+            [
+              ['all', 'All'],
+              ['stories', 'Stories'],
+              ['comments', 'Comments'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={tab === key}
+              className={styles.tabBtn}
+              data-active={tab === key ? 'true' : undefined}
+              onClick={() => setTab(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {itemsError && (
+        <div className={styles.inlineError} role="alert">
+          {itemsError}
+        </div>
+      )}
+
+      {items.length === 0 && loadingItems ? (
+        <div className={styles.status} role="status" aria-live="polite">
+          Loading activity...
+        </div>
+      ) : items.length === 0 ? (
+        <div className={styles.empty}>No public {tab === 'all' ? 'activity' : tab} found.</div>
+      ) : (
+        <UserResults items={items} />
+      )}
+
+      {hasMore && (
+        <div className={styles.loadMoreWrap}>
+          <button
+            type="button"
+            className={styles.loadMoreBtn}
+            disabled={loadingItems}
+            onClick={handleLoadMore}
+          >
+            {loadingItems ? 'LOADING...' : 'LOAD MORE'}
+          </button>
+        </div>
+      )}
+    </section>
   );
 }

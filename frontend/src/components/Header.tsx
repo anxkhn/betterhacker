@@ -40,7 +40,6 @@ export default function Header() {
   const router = useRouter();
   const normalizedPath = (pathname ?? '').replace(/\/$/, '') || '/';
   const isSettingsPage = normalizedPath === '/settings';
-  const isSavedPage = normalizedPath === '/saved';
   const isFeedPage =
     normalizedPath === '/' ||
     NAV.some((item) => item.href === normalizedPath);
@@ -49,7 +48,6 @@ export default function Header() {
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
 
   const { mobileView } = useSettings();
-  const bookmarks = useBookmarks();
 
   const handleSearchSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -174,33 +172,7 @@ export default function Header() {
             />
           </form>
 
-          <Link
-            href="/saved"
-            className={styles.savedBtn}
-            aria-current={isSavedPage ? 'page' : undefined}
-            data-active={isSavedPage ? 'true' : undefined}
-            aria-label={
-              bookmarks.length > 0
-                ? `Saved stories (${bookmarks.length})`
-                : 'Saved stories'
-            }
-            title="Saved stories"
-            onClick={() => {
-              setSearchOpen(false);
-              clarityEvent('saved_open');
-            }}
-          >
-            <Bookmark
-              size={16}
-              fill={isSavedPage ? 'currentColor' : 'none'}
-              aria-hidden="true"
-            />
-            {bookmarks.length > 0 && (
-              <span className={styles.savedBadge} aria-hidden="true">
-                {bookmarks.length}
-              </span>
-            )}
-          </Link>
+          <SavedLink isSavedPage={normalizedPath === '/saved'} onOpen={() => setSearchOpen(false)} />
 
           {isSettingsPage ? (
             <Link
@@ -279,5 +251,38 @@ export default function Header() {
         </div>
       )}
     </header>
+  );
+}
+
+function SavedLink({ isSavedPage, onOpen }: { isSavedPage: boolean; onOpen: () => void }) {
+  const bookmarks = useBookmarks();
+  return (
+    <Link
+      href="/saved"
+      className={styles.savedBtn}
+      aria-current={isSavedPage ? 'page' : undefined}
+      data-active={isSavedPage ? 'true' : undefined}
+      aria-label={
+        bookmarks.length > 0
+          ? `Saved stories (${bookmarks.length})`
+          : 'Saved stories'
+      }
+      title="Saved stories"
+      onClick={() => {
+        onOpen();
+        clarityEvent('saved_open');
+      }}
+    >
+      <Bookmark
+        size={16}
+        fill={isSavedPage ? 'currentColor' : 'none'}
+        aria-hidden="true"
+      />
+      {bookmarks.length > 0 && (
+        <span className={styles.savedBadge} aria-hidden="true">
+          {bookmarks.length}
+        </span>
+      )}
+    </Link>
   );
 }

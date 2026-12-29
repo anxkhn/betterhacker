@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import DiscussionNav from '@/components/DiscussionNav';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { ArrowDown, ArrowUpRight, MessageSquare, Triangle } from 'lucide-react';
@@ -71,7 +72,6 @@ function CommentNode({
 }: CommentNodeProps) {
   const collapsed = collapsedIds.has(comment.id);
   const descendants = useMemo(() => countDescendants(comment), [comment]);
-  const isOp = !!opAuthor && comment.author === opAuthor;
   const isHighlighted = highlightedId === comment.id;
 
   return (
@@ -95,87 +95,15 @@ function CommentNode({
           {collapsed ? `+${descendants + 1}` : '–'}
         </button>
 
-        {comment.author ? (
-          <Link
-            href={`/user?id=${encodeURIComponent(comment.author)}`}
-            className={styles.commentAuthor}
-          >
-            {comment.author}
-          </Link>
-        ) : (
-          <span className={styles.commentAuthorMuted}>[deleted]</span>
-        )}
+        <CommentByline comment={comment} opAuthor={opAuthor} />
 
-        {isOp && <span className={styles.opBadge}>OP</span>}
-
-        {comment.time > 0 && (
-          <>
-            <span className={styles.metaSep} aria-hidden="true">·</span>
-            <Link
-              href={`/item?id=${comment.id}`}
-              className={styles.commentTime}
-              title={formatDate(comment.time)}
-            >
-              {timeAgo(comment.time)}
-            </Link>
-          </>
-        )}
-
-        {depth >= 2 && (
-          <>
-            <span className={styles.metaSep} aria-hidden="true">·</span>
-            <button
-              type="button"
-              className={styles.commentNavBtn}
-              aria-label="Jump to root comment"
-              onClick={() => onJumpToComment(rootId)}
-            >
-              root
-            </button>
-          </>
-        )}
-
-        {parentId !== null && (
-          <>
-            <span className={styles.metaSep} aria-hidden="true">·</span>
-            <button
-              type="button"
-              className={styles.commentNavBtn}
-              aria-label="Jump to parent comment"
-              onClick={() => onJumpToComment(parentId)}
-            >
-              parent
-            </button>
-          </>
-        )}
-
-        {prevSiblingId !== null && (
-          <>
-            <span className={styles.metaSep} aria-hidden="true">·</span>
-            <button
-              type="button"
-              className={styles.commentNavBtn}
-              aria-label="Jump to previous sibling comment"
-              onClick={() => onJumpToComment(prevSiblingId)}
-            >
-              prev
-            </button>
-          </>
-        )}
-
-        {nextSiblingId !== null && (
-          <>
-            <span className={styles.metaSep} aria-hidden="true">·</span>
-            <button
-              type="button"
-              className={styles.commentNavBtn}
-              aria-label="Jump to next sibling comment"
-              onClick={() => onJumpToComment(nextSiblingId)}
-            >
-              next
-            </button>
-          </>
-        )}
+        <CommentNavigation
+          root={depth >= 2 ? rootId : null}
+          parent={parentId}
+          previous={prevSiblingId}
+          next={nextSiblingId}
+          onJump={onJumpToComment}
+        />
 
         {collapsed && (
           <span className={styles.collapsedHint}>
@@ -240,21 +168,8 @@ export default function ItemView() {
       ? parsedId
       : null;
 
-  const settings = useSettings();
-  const [item, setItem] = useState<HNItemDetail | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [sort, setSort] = useState<CommentSort>('default');
-  const [collapsedIds, setCollapsedIds] = useState<Set<number>>(new Set());
-  const [highlightedId, setHighlightedId] = useState<number | null>(null);
-  const highlightTimerRef = useRef<number | null>(null);
-  const lastJumpedTopIdRef = useRef<number | null>(null);
-  const [previewState, setPreviewState] = useState<{
-    itemId: number;
-    src: string | null;
-    failed: boolean;
-  } | null>(null);
 
   useEffect(() => {
     initClarity();
@@ -264,71 +179,150 @@ export default function ItemView() {
     }
   }, [itemId]);
 
+  return (
+    <Discussion
+      key={`${itemId}:${reloadKey}`}
+      itemId={itemId}
+      retry={() => setReloadKey((k) => k + 1)}
+      sort={sort}
+      setSort={setSort}
+    />
+  );
+}
+
+function Discussion({ itemId, retry, sort, setSort }: {
+  itemId: number | null;
+  retry: () => void;
+  sort: CommentSort;
+  setSort: (sort: CommentSort) => void;
+}) {
+  const [item, setItem] = useState<HNItemDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
   useEffect(() => {
     if (!itemId) return;
-
-    let cancelled = false;
     const controller = new AbortController();
-
-    async function load() {
-      setLoading(true);
-      setError(null);
-      setCollapsedIds(new Set());
-      try {
-        const detail = await getItemDetail(itemId!, controller.signal);
-        if (cancelled) return;
-        if (!detail) {
-          setItem(null);
-          setError(`Item #${itemId} was not found.`);
-        } else {
-          setItem(detail);
-          if (detail.title) {
-            document.title = `${detail.title} · BetterHacker`;
-          } else if (detail.author) {
-            document.title = `Comment by ${detail.author} · BetterHacker`;
-          } else {
-            document.title = `Item #${detail.id} · BetterHacker`;
-          }
-        }
-      } catch (err) {
-        if (cancelled || controller.signal.aborted) return;
-        console.error('Failed to load item detail:', err);
-        setError('Could not load this discussion from Hacker News.');
-      } finally {
-        if (!cancelled) setLoading(false);
+    getItemDetail(itemId, controller.signal).then((detail) => {
+      if (controller.signal.aborted) return;
+      if (!detail) {
+        setError(`Item #${itemId} was not found.`);
+        return;
       }
-    }
+      setItem(detail);
+      if (detail.title) {
+        document.title = `${detail.title} · BetterHacker`;
+      } else if (detail.author) {
+        document.title = `Comment by ${detail.author} · BetterHacker`;
+      } else {
+        document.title = `Item #${detail.id} · BetterHacker`;
+      }
+    }).catch((err) => {
+      if (controller.signal.aborted) return;
+      console.error('Failed to load item detail:', err);
+      setError('Could not load this discussion from Hacker News.');
+    });
+    return () => controller.abort();
+  }, [itemId]);
 
-    void load();
+  const hnUrl = itemId
+    ? `https://news.ycombinator.com/item?id=${itemId}`
+    : 'https://news.ycombinator.com';
 
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [itemId, reloadKey]);
+  const isLoading = itemId && !item && !error;
+  const effectiveError = !itemId
+    ? 'Missing or invalid Hacker News item ID.'
+    : error;
+
+  if (isLoading) {
+    return (
+      <div className={styles.page} data-clarity-unmask="true">
+        <DiscussionNav styles={styles} />
+        <div className={styles.status} role="status" aria-live="polite">
+          Loading discussion...
+        </div>
+      </div>
+    );
+  }
+
+  if (effectiveError || !item) {
+    return (
+      <div className={styles.page} data-clarity-unmask="true">
+        <DiscussionNav styles={styles} href={itemId ? hnUrl : undefined} />
+        <div className={styles.errorBox} role="alert">
+          <p className={styles.errorText}>{effectiveError ?? 'Discussion unavailable.'}</p>
+          {itemId && (
+            <button
+              type="button"
+              className={styles.retryBtn}
+              onClick={retry}
+            >
+              RETRY
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={styles.page} data-clarity-unmask="true">
+      <DiscussionNav styles={styles} href={hnUrl} onOpen={() => clarityEvent('item_open_hn')} />
+
+      <ItemHeader item={item} />
+
+      <Comments item={item} sort={sort} setSort={setSort} />
+    </div>
+  );
+}
+
+function CommentNavigation({ root, parent, previous, next, onJump }: {
+  root: number | null;
+  parent: number | null;
+  previous: number | null;
+  next: number | null;
+  onJump: (id: number) => void;
+}) {
+  const links = [
+    [root, 'root', 'root'],
+    [parent, 'parent', 'parent'],
+    [previous, 'prev', 'previous sibling'],
+    [next, 'next', 'next sibling'],
+  ] as const;
+  return links.map(([id, label, description]) => id === null ? null : (
+    <Fragment key={label}>
+      <span className={styles.metaSep} aria-hidden="true">·</span>
+      <button
+        type="button"
+        className={styles.commentNavBtn}
+        aria-label={`Jump to ${description} comment`}
+        onClick={() => onJump(id)}
+      >
+        {label}
+      </button>
+    </Fragment>
+  ));
+}
+
+function ItemHeader({ item }: { item: HNItemDetail }) {
+  const settings = useSettings();
+  const extTarget = settings.openInNewTab ? '_blank' : undefined;
+  const extRel = settings.openInNewTab ? 'noopener noreferrer' : undefined;
+  const [previewSrc, setPreviewSrc] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!item?.url) return;
+    if (!item.url) return;
     let cancelled = false;
     const currentId = item.id;
     const currentUrl = item.url;
 
     async function resolvePreview() {
       if (R2_BUCKET_URL.startsWith('/')) {
-        setPreviewState({
-          itemId: currentId,
-          src: `${R2_BUCKET_URL}/screenshots/${currentId}.webp`,
-          failed: false,
-        });
+        setPreviewSrc(`${R2_BUCKET_URL}/screenshots/${currentId}.webp`);
         return;
       }
       const key = await shotKeyForUrl(currentUrl);
       if (!cancelled) {
-        setPreviewState({
-          itemId: currentId,
-          src: key ? `${R2_BUCKET_URL}/${key}` : null,
-          failed: false,
-        });
+        setPreviewSrc(key ? `${R2_BUCKET_URL}/${key}` : null);
       }
     }
 
@@ -337,12 +331,91 @@ export default function ItemView() {
     return () => {
       cancelled = true;
     };
-  }, [item?.id, item?.url]);
+  }, [item.id, item.url]);
+  const maxPollPoints = item.options.reduce(
+    (max, opt) => Math.max(max, opt.points),
+    1
+  );
 
-  const previewSrc =
-    item && previewState?.itemId === item.id ? previewState.src : null;
-  const previewFailed =
-    item && previewState?.itemId === item.id ? previewState.failed : false;
+  return (
+    <section className={styles.heroCard}>
+      <ItemContext item={item} />
+
+      <div
+        className={
+          previewSrc
+            ? styles.heroTopWithPreview
+            : styles.heroTop
+        }
+      >
+        <ItemSummary item={item} />
+
+        {item.url && previewSrc && (
+          <a
+            href={item.url}
+            target={extTarget}
+            rel={extRel}
+            className={styles.previewCard}
+            aria-label={`Open ${item.domain ?? 'article'}`}
+            onClick={() => clarityEvent('item_preview_click')}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={previewSrc}
+              alt={`Preview of ${item.domain ?? item.title ?? 'linked page'}`}
+              className={styles.previewImg}
+              loading="eager"
+              onError={() => setPreviewSrc(null)}
+            />
+            <span className={styles.previewBadge}>
+              {item.domain} <ArrowUpRight size={12} aria-hidden="true" />
+            </span>
+          </a>
+        )}
+      </div>
+
+      {item.text && (
+        <div className={styles.storyBody}>
+          <HNHtml html={item.text} />
+        </div>
+      )}
+
+      {item.options.length > 0 && (
+        <ul className={styles.pollList}>
+          {item.options.map((opt) => {
+            const pct = Math.round((opt.points / maxPollPoints) * 100);
+            return (
+              <li key={opt.id} className={styles.pollOption}>
+                <div className={styles.pollHeader}>
+                  <HNHtml html={opt.text} className={styles.pollText} />
+                  <span className={styles.pollPoints}>
+                    {opt.points} {opt.points === 1 ? 'pt' : 'pts'}
+                  </span>
+                </div>
+                <div className={styles.pollBarTrack}>
+                  <div
+                    className={styles.pollBarFill}
+                    style={{ width: `${Math.max(2, pct)}%` }}
+                  />
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function Comments({ item, sort, setSort }: {
+  item: HNItemDetail;
+  sort: CommentSort;
+  setSort: (sort: CommentSort) => void;
+}) {
+  const [collapsedIds, setCollapsedIds] = useState<Set<number>>(new Set());
+  const [highlightedId, setHighlightedId] = useState<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const lastJumpedTopIdRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
@@ -416,17 +489,16 @@ export default function ItemView() {
   }, []);
 
   const sortedChildren = useMemo(
-    () => (item ? sortComments(item.children, sort) : []),
+    () => sortComments(item.children, sort),
     [item, sort]
   );
 
   const allCollapsed = useMemo(() => {
-    if (!item || item.children.length === 0) return false;
+    if (item.children.length === 0) return false;
     return item.children.every((c) => collapsedIds.has(c.id));
   }, [item, collapsedIds]);
 
   const handleToggleAll = useCallback(() => {
-    if (!item) return;
     if (allCollapsed) {
       setCollapsedIds(new Set());
     } else {
@@ -436,244 +508,8 @@ export default function ItemView() {
     }
   }, [allCollapsed, item]);
 
-  const hnUrl = itemId
-    ? `https://news.ycombinator.com/item?id=${itemId}`
-    : 'https://news.ycombinator.com';
-  const extTarget = settings.openInNewTab ? '_blank' : undefined;
-  const extRel = settings.openInNewTab ? 'noopener noreferrer' : undefined;
-
-  const isLoading = itemId !== null && loading;
-  const effectiveError = !itemId
-    ? 'Missing or invalid Hacker News item ID.'
-    : error;
-
-  if (isLoading) {
-    return (
-      <div className={styles.page} data-clarity-unmask="true">
-        <div className={styles.topBar}>
-          <Link href="/" className={styles.backLink}>
-            <span aria-hidden="true">←</span>
-            <span>BACK TO FEED</span>
-          </Link>
-        </div>
-        <div className={styles.status} role="status" aria-live="polite">
-          Loading discussion...
-        </div>
-      </div>
-    );
-  }
-
-  if (effectiveError || !item) {
-    return (
-      <div className={styles.page} data-clarity-unmask="true">
-        <div className={styles.topBar}>
-          <Link href="/" className={styles.backLink}>
-            <span aria-hidden="true">←</span>
-            <span>BACK TO FEED</span>
-          </Link>
-          {itemId && (
-            <a
-              href={hnUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={styles.hnLink}
-            >
-              VIEW ON HN <ArrowUpRight size={13} aria-hidden="true" />
-            </a>
-          )}
-        </div>
-        <div className={styles.errorBox} role="alert">
-          <p className={styles.errorText}>{effectiveError ?? 'Discussion unavailable.'}</p>
-          {itemId && (
-            <button
-              type="button"
-              className={styles.retryBtn}
-              onClick={() => setReloadKey((k) => k + 1)}
-            >
-              RETRY
-            </button>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  const maxPollPoints = item.options.reduce(
-    (max, opt) => Math.max(max, opt.points),
-    1
-  );
-
   return (
-    <div className={styles.page} data-clarity-unmask="true">
-      <div className={styles.topBar}>
-        <Link href="/" className={styles.backLink}>
-          <span aria-hidden="true">←</span>
-          <span>BACK TO FEED</span>
-        </Link>
-        <a
-          href={hnUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={styles.hnLink}
-          onClick={() => clarityEvent('item_open_hn')}
-        >
-          VIEW ON HN <ArrowUpRight size={13} aria-hidden="true" />
-        </a>
-      </div>
-
-      <section className={styles.heroCard}>
-        {item.type === 'comment' && (
-          <div className={styles.contextBar}>
-            <span className={styles.kicker}>COMMENT THREAD</span>
-            {item.parentId && (
-              <Link href={`/item?id=${item.parentId}`} className={styles.contextLink}>
-                PARENT #{item.parentId}
-              </Link>
-            )}
-            {item.storyId && item.storyId !== item.parentId && (
-              <Link href={`/item?id=${item.storyId}`} className={styles.contextLink}>
-                ROOT STORY #{item.storyId}
-              </Link>
-            )}
-          </div>
-        )}
-
-        {(item.deleted || item.dead) && (
-          <div className={styles.deletedBanner}>
-            {item.deleted
-              ? 'This item has been deleted on Hacker News.'
-              : 'This item is flagged as dead on Hacker News.'}
-          </div>
-        )}
-
-        <div
-          className={
-            item.url && previewSrc && !previewFailed
-              ? styles.heroTopWithPreview
-              : styles.heroTop
-          }
-        >
-          <div className={styles.heroMain}>
-            {item.title && (
-              <div className={styles.titleBlock}>
-                <h1 className={styles.title}>
-                  {item.url ? (
-                    <a
-                      href={item.url}
-                      target={extTarget}
-                      rel={extRel}
-                      className={styles.titleLink}
-                      onClick={() => clarityEvent('item_open_article')}
-                    >
-                      {item.title}
-                    </a>
-                  ) : (
-                    item.title
-                  )}
-                </h1>
-                {item.domain && (
-                  <Link
-                    href={`/from?site=${encodeURIComponent(item.domain)}`}
-                    className={styles.domainLink}
-                  >
-                    ({item.domain})
-                  </Link>
-                )}
-              </div>
-            )}
-
-            <div className={styles.meta}>
-              {typeof item.points === 'number' && (
-                <span className={styles.metaPoints}>
-                  <Triangle size={10} fill="currentColor" aria-hidden="true" />
-                  {item.points} {item.points === 1 ? 'point' : 'points'}
-                </span>
-              )}
-              {item.author && (
-                <span className={styles.metaItem}>
-                  by{' '}
-                  <Link
-                    href={`/user?id=${encodeURIComponent(item.author)}`}
-                    className={styles.metaLink}
-                  >
-                    {item.author}
-                  </Link>
-                </span>
-              )}
-              {item.time > 0 && (
-                <span className={styles.metaItem} title={formatDate(item.time)}>
-                  {timeAgo(item.time)}
-                </span>
-              )}
-              {item.type !== 'comment' && (
-                <span className={styles.metaCount}>
-                  <MessageSquare size={12} aria-hidden="true" />
-                  {item.commentsCount}{' '}
-                  {item.commentsCount === 1 ? 'comment' : 'comments'}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {item.url && previewSrc && !previewFailed && (
-            <a
-              href={item.url}
-              target={extTarget}
-              rel={extRel}
-              className={styles.previewCard}
-              aria-label={`Open ${item.domain ?? 'article'}`}
-              onClick={() => clarityEvent('item_preview_click')}
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={previewSrc}
-                alt={`Preview of ${item.domain ?? item.title ?? 'linked page'}`}
-                className={styles.previewImg}
-                loading="eager"
-                onError={() =>
-                  setPreviewState((prev) =>
-                    prev ? { ...prev, failed: true } : null
-                  )
-                }
-              />
-              <span className={styles.previewBadge}>
-                {item.domain} <ArrowUpRight size={12} aria-hidden="true" />
-              </span>
-            </a>
-          )}
-        </div>
-
-        {item.text && (
-          <div className={styles.storyBody}>
-            <HNHtml html={item.text} />
-          </div>
-        )}
-
-        {item.options.length > 0 && (
-          <ul className={styles.pollList}>
-            {item.options.map((opt) => {
-              const pct = Math.round((opt.points / maxPollPoints) * 100);
-              return (
-                <li key={opt.id} className={styles.pollOption}>
-                  <div className={styles.pollHeader}>
-                    <HNHtml html={opt.text} className={styles.pollText} />
-                    <span className={styles.pollPoints}>
-                      {opt.points} {opt.points === 1 ? 'pt' : 'pts'}
-                    </span>
-                  </div>
-                  <div className={styles.pollBarTrack}>
-                    <div
-                      className={styles.pollBarFill}
-                      style={{ width: `${Math.max(2, pct)}%` }}
-                    />
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
-
+    <>
       <section className={styles.commentsSection} aria-label="Comments">
         <div className={styles.commentsHeader}>
           <h2 className={styles.commentsHeading}>
@@ -751,6 +587,138 @@ export default function ItemView() {
           <ArrowDown size={16} aria-hidden="true" />
         </button>
       )}
+    </>
+  );
+}
+
+function CommentByline({ comment, opAuthor }: Pick<CommentNodeProps, 'comment' | 'opAuthor'>) {
+  const isOp = !!opAuthor && comment.author === opAuthor;
+  return (
+    <>
+      {comment.author ? (
+        <Link
+          href={`/user?id=${encodeURIComponent(comment.author)}`}
+          className={styles.commentAuthor}
+        >
+          {comment.author}
+        </Link>
+      ) : (
+        <span className={styles.commentAuthorMuted}>[deleted]</span>
+      )}
+
+      {isOp && <span className={styles.opBadge}>OP</span>}
+
+      {comment.time > 0 && (
+        <>
+          <span className={styles.metaSep} aria-hidden="true">·</span>
+          <Link
+            href={`/item?id=${comment.id}`}
+            className={styles.commentTime}
+            title={formatDate(comment.time)}
+          >
+            {timeAgo(comment.time)}
+          </Link>
+        </>
+      )}
+    </>
+  );
+}
+
+function ItemSummary({ item }: { item: HNItemDetail }) {
+  const settings = useSettings();
+  const extTarget = settings.openInNewTab ? '_blank' : undefined;
+  const extRel = settings.openInNewTab ? 'noopener noreferrer' : undefined;
+  return (
+    <div className={styles.heroMain}>
+      {item.title && (
+        <div className={styles.titleBlock}>
+          <h1 className={styles.title}>
+            {item.url ? (
+              <a
+                href={item.url}
+                target={extTarget}
+                rel={extRel}
+                className={styles.titleLink}
+                onClick={() => clarityEvent('item_open_article')}
+              >
+                {item.title}
+              </a>
+            ) : (
+              item.title
+            )}
+          </h1>
+          {item.domain && (
+            <Link
+              href={`/from?site=${encodeURIComponent(item.domain)}`}
+              className={styles.domainLink}
+            >
+              ({item.domain})
+            </Link>
+          )}
+        </div>
+      )}
+
+      <div className={styles.meta}>
+        {typeof item.points === 'number' && (
+          <span className={styles.metaPoints}>
+            <Triangle size={10} fill="currentColor" aria-hidden="true" />
+            {item.points} {item.points === 1 ? 'point' : 'points'}
+          </span>
+        )}
+        {item.author && (
+          <span className={styles.metaItem}>
+            by{' '}
+            <Link
+              href={`/user?id=${encodeURIComponent(item.author)}`}
+              className={styles.metaLink}
+            >
+              {item.author}
+            </Link>
+          </span>
+        )}
+        {item.time > 0 && (
+          <span className={styles.metaItem} title={formatDate(item.time)}>
+            {timeAgo(item.time)}
+          </span>
+        )}
+        {item.type !== 'comment' && (
+          <span className={styles.metaCount}>
+            <MessageSquare size={12} aria-hidden="true" />
+            {item.commentsCount}{' '}
+            {item.commentsCount === 1 ? 'comment' : 'comments'}
+          </span>
+        )}
+      </div>
     </div>
+  );
+}
+
+function ItemContext({ item }: { item: HNItemDetail }) {
+  return (
+    <>
+      {item.type === 'comment' && (
+        <div className={styles.contextBar}>
+          <span className={styles.kicker}>COMMENT THREAD</span>
+          {item.parentId && (
+            <Link href={`/item?id=${item.parentId}`} className={styles.contextLink}>
+              PARENT #{item.parentId}
+            </Link>
+          )}
+          {item.storyId && item.storyId !== item.parentId && (
+            <Link href={`/item?id=${item.storyId}`} className={styles.contextLink}>
+              ROOT STORY #{item.storyId}
+            </Link>
+          )}
+        </div>
+      )}
+
+      {(item.deleted || item.dead) && (
+        <div className={styles.deletedBanner}>
+          {item.deleted
+            ? 'This item has been deleted on Hacker News.'
+            : 'This item is flagged as dead on Hacker News.'}
+        </div>
+      )}
+    </>
   );
 }

@@ -80,11 +80,6 @@ function ToggleSwitch({ id, labelId, checked, onToggle }: ToggleSwitchProps) {
 
 export default function SettingsView() {
   const settings = useSettings();
-  const filters = useFilters();
-  const stageViewportRef = useRef<HTMLDivElement>(null);
-  const [stageWidth, setStageWidth] = useState<number>(MAX_STAGE_WIDTH);
-  const [domainInput, setDomainInput] = useState('');
-  const [keywordInput, setKeywordInput] = useState('');
 
   useEffect(() => {
     initClarity();
@@ -92,35 +87,6 @@ export default function SettingsView() {
     clarityEvent('settings_page_view');
   }, []);
 
-  useEffect(() => {
-    const el = stageViewportRef.current;
-    if (!el) return;
-
-    const updateWidth = (width: number) => {
-      if (width > 0) {
-        setStageWidth(width);
-      }
-    };
-
-    updateWidth(el.clientWidth);
-
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        updateWidth(entry.contentRect.width);
-      }
-    });
-    observer.observe(el);
-
-    return () => {
-      observer.disconnect();
-    };
-  }, []);
-
-  const dims = PREVIEW_DIMENSIONS[settings.previewSize];
-  const scale = Math.min(1, stageWidth / MAX_STAGE_WIDTH);
-  const isScaled = scale < 0.999;
-  const scaledPercent = Math.round(scale * 100);
   const isDefault = isDefaultSettings(settings);
 
   return (
@@ -151,179 +117,7 @@ export default function SettingsView() {
         </p>
       </header>
 
-      <section className={styles.section} aria-labelledby="section-hover-preview">
-        <div className={styles.sectionHeader}>
-          <h2 id="section-hover-preview" className={styles.sectionTitle}>
-            Desktop hover preview
-          </h2>
-        </div>
-
-        <div className={styles.previewControls}>
-          <div
-            className={styles.sizeGrid}
-            role="radiogroup"
-            aria-label="Desktop hover preview size"
-          >
-            {PREVIEW_SIZE_ORDER.map((sizeKey) => {
-              const option = PREVIEW_DIMENSIONS[sizeKey];
-              const active = settings.previewSize === sizeKey;
-              return (
-                <button
-                  key={sizeKey}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  className={styles.sizeBtn}
-                  data-active={active ? 'true' : undefined}
-                  onClick={() => updateSetting('previewSize', sizeKey)}
-                >
-                  <span className={styles.sizeCode}>{option.code}</span>
-                  <span className={styles.sizeDims}>
-                    {option.width}×{option.height}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className={styles.stageWrap}>
-          <div className={styles.stageHeader}>
-            <span className={styles.stageMetaLeft}>LIVE PREVIEW · 16:9</span>
-            <span className={styles.stageMetaRight}>
-              {dims.width} × {dims.height} PX
-              {isScaled ? ` · SCALED ${scaledPercent}%` : ''}
-            </span>
-          </div>
-
-          <div className={styles.stageCanvas}>
-            <div ref={stageViewportRef} className={styles.stageViewport}>
-              <div
-                className={styles.stageScaler}
-                style={{
-                  width: Math.round(MAX_STAGE_WIDTH * scale),
-                  height: Math.round(MAX_STAGE_HEIGHT * scale),
-                }}
-              >
-                <div
-                  className={styles.stageInner}
-                  style={{
-                    width: MAX_STAGE_WIDTH,
-                    height: MAX_STAGE_HEIGHT,
-                    transform: isScaled ? `scale(${scale})` : undefined,
-                  }}
-                >
-                  <div className={styles.ghostFootprint} aria-hidden="true">
-                    <span className={styles.ghostStamp}>
-                      {MAX_STAGE_WIDTH}×{MAX_STAGE_HEIGHT}
-                    </span>
-                  </div>
-
-                  <div
-                    className={styles.previewBox}
-                    data-disabled={!settings.hoverPreviews ? 'true' : undefined}
-                    style={{
-                      width: dims.width,
-                      height: dims.height,
-                    }}
-                  >
-                    <div
-                      className={styles.mockup}
-                      aria-hidden="true"
-                      style={{
-                        width: MAX_STAGE_WIDTH,
-                        height: MAX_STAGE_HEIGHT,
-                        transform: `scale(${(dims.width - 2) / MAX_STAGE_WIDTH})`,
-                      }}
-                    >
-                      <div className={styles.mockupBrowser}>
-                        <span className={styles.mockupDots}>
-                          <span />
-                          <span />
-                          <span />
-                        </span>
-                        <span className={styles.mockupUrl}>
-                          systems.example.dev/notes/zero-copy-io
-                        </span>
-                      </div>
-                      <div className={styles.mockupAccent} />
-                      <div className={styles.mockupBody}>
-                        <div className={styles.mockupKicker}>
-                          ENGINEERING · 6 MIN READ
-                        </div>
-                        <div className={styles.mockupHeadline}>
-                          Zero-copy ring buffers for predictable tail latency
-                        </div>
-                        <div className={styles.mockupContentRow}>
-                          <div className={styles.mockupArticle}>
-                            <p className={styles.mockupParagraph}>
-                              When a service processes 100k messages per second,
-                              per-request heap allocations dominate p99 latency
-                              more than network serialization.
-                            </p>
-                            <div className={styles.mockupCode}>
-                              <code>ring.reserve(4096).write_all(frame)?;</code>
-                              <code>ring.commit_batch();</code>
-                            </div>
-                          </div>
-                          <div className={styles.mockupMedia}>
-                            <div className={styles.mockupChartLabel}>
-                              P99 LATENCY (MS)
-                            </div>
-                            <div className={styles.mockupBars}>
-                              <span style={{ height: '82%' }} />
-                              <span style={{ height: '64%' }} />
-                              <span style={{ height: '41%' }} />
-                              <span style={{ height: '24%' }} />
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <span className={styles.mockupStamp} aria-hidden="true">
-                      {dims.width}×{dims.height}
-                    </span>
-
-                    {!settings.hoverPreviews && (
-                      <div className={styles.disabledOverlay}>
-                        <span className={styles.disabledPill}>
-                          HOVER PREVIEWS DISABLED
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className={styles.row}>
-          <div className={styles.rowText}>
-            <label
-              id="label-hover-previews"
-              htmlFor="switch-hover-previews"
-              className={styles.rowLabel}
-            >
-              Desktop hover previews
-            </label>
-            <p className={styles.rowDesc}>
-              Show a floating screenshot when hovering story links on desktop.
-            </p>
-          </div>
-          <div className={styles.rowControl}>
-            <ToggleSwitch
-              id="switch-hover-previews"
-              labelId="label-hover-previews"
-              checked={settings.hoverPreviews}
-              onToggle={() =>
-                updateSetting('hoverPreviews', !settings.hoverPreviews)
-              }
-            />
-          </div>
-        </div>
-      </section>
+      <PreviewSettings />
 
       <section className={styles.section} aria-labelledby="section-feed-reading">
         <div className={styles.sectionHeader}>
@@ -546,130 +340,352 @@ export default function SettingsView() {
         </div>
       </section>
 
-      <section className={styles.section} aria-labelledby="section-content-filters">
-        <div className={styles.sectionHeader}>
-          <h2 id="section-content-filters" className={styles.sectionTitle}>
-            Content filters
-          </h2>
-        </div>
-
-        <div className={styles.filterBlock}>
-          <div className={styles.rowText}>
-            <label htmlFor="mute-domain-input" className={styles.rowLabel}>
-              Muted domains
-            </label>
-            <p className={styles.rowDesc}>
-              Hide stories from specific domains (for example, paywalled or noisy sites).
-            </p>
-          </div>
-          <form
-            className={styles.filterForm}
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (muteDomain(domainInput)) {
-                setDomainInput('');
-              }
-            }}
-          >
-            <input
-              id="mute-domain-input"
-              type="text"
-              value={domainInput}
-              onChange={(e) => setDomainInput(e.target.value)}
-              placeholder="e.g. bloomberg.com"
-              className={styles.filterField}
-            />
-            <button type="submit" className={styles.filterAddBtn}>
-              MUTE
-            </button>
-          </form>
-          {filters.mutedDomains.length > 0 && (
-            <div className={styles.chipList}>
-              {filters.mutedDomains.map((domain) => (
-                <button
-                  key={domain}
-                  type="button"
-                  className={styles.chip}
-                  aria-label={`Unmute domain ${domain}`}
-                  onClick={() => unmuteDomain(domain)}
-                >
-                  <span>{domain}</span>
-                  <span aria-hidden="true">×</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className={styles.filterBlock}>
-          <div className={styles.rowText}>
-            <label htmlFor="mute-keyword-input" className={styles.rowLabel}>
-              Muted keywords
-            </label>
-            <p className={styles.rowDesc}>
-              Hide stories whose titles contain any of these words or phrases.
-            </p>
-          </div>
-          <form
-            className={styles.filterForm}
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (addMutedKeyword(keywordInput)) {
-                setKeywordInput('');
-              }
-            }}
-          >
-            <input
-              id="mute-keyword-input"
-              type="text"
-              value={keywordInput}
-              onChange={(e) => setKeywordInput(e.target.value)}
-              placeholder="e.g. crypto"
-              className={styles.filterField}
-            />
-            <button type="submit" className={styles.filterAddBtn}>
-              MUTE
-            </button>
-          </form>
-          {filters.mutedKeywords.length > 0 && (
-            <div className={styles.chipList}>
-              {filters.mutedKeywords.map((kw) => (
-                <button
-                  key={kw}
-                  type="button"
-                  className={styles.chip}
-                  aria-label={`Remove muted keyword ${kw}`}
-                  onClick={() => removeMutedKeyword(kw)}
-                >
-                  <span>{kw}</span>
-                  <span aria-hidden="true">×</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className={styles.row}>
-          <div className={styles.rowText}>
-            <span className={styles.rowLabel}>Hidden stories</span>
-            <p className={styles.rowDesc}>
-              {filters.hiddenCount === 0
-                ? 'No individually hidden stories.'
-                : `${filters.hiddenCount} ${filters.hiddenCount === 1 ? 'story' : 'stories'} hidden from feeds.`}
-            </p>
-          </div>
-          <div className={styles.rowControl}>
-            <button
-              type="button"
-              className={styles.filterAddBtn}
-              disabled={filters.hiddenCount === 0}
-              onClick={() => clearHiddenStories()}
-            >
-              CLEAR HIDDEN
-            </button>
-          </div>
-        </div>
-      </section>
+      <ContentFilters />
     </div>
+  );
+}
+
+function PreviewSettings() {
+  const settings = useSettings();
+  const stageViewportRef = useRef<HTMLDivElement>(null);
+  const [stageWidth, setStageWidth] = useState<number>(MAX_STAGE_WIDTH);
+
+  useEffect(() => {
+    const el = stageViewportRef.current;
+    if (!el) return;
+
+    const updateWidth = (width: number) => {
+      if (width > 0) {
+        setStageWidth(width);
+      }
+    };
+
+    updateWidth(el.clientWidth);
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        updateWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
+  const dims = PREVIEW_DIMENSIONS[settings.previewSize];
+  const scale = Math.min(1, stageWidth / MAX_STAGE_WIDTH);
+  const isScaled = scale < 0.999;
+  const scaledPercent = Math.round(scale * 100);
+
+  return (
+    <section className={styles.section} aria-labelledby="section-hover-preview">
+      <div className={styles.sectionHeader}>
+        <h2 id="section-hover-preview" className={styles.sectionTitle}>
+          Desktop hover preview
+        </h2>
+      </div>
+
+      <div className={styles.previewControls}>
+        <div
+          className={styles.sizeGrid}
+          role="radiogroup"
+          aria-label="Desktop hover preview size"
+        >
+          {PREVIEW_SIZE_ORDER.map((sizeKey) => {
+            const option = PREVIEW_DIMENSIONS[sizeKey];
+            const active = settings.previewSize === sizeKey;
+            return (
+              <button
+                key={sizeKey}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                className={styles.sizeBtn}
+                data-active={active ? 'true' : undefined}
+                onClick={() => updateSetting('previewSize', sizeKey)}
+              >
+                <span className={styles.sizeCode}>{option.code}</span>
+                <span className={styles.sizeDims}>
+                  {option.width}×{option.height}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className={styles.stageWrap}>
+        <div className={styles.stageHeader}>
+          <span className={styles.stageMetaLeft}>LIVE PREVIEW · 16:9</span>
+          <span className={styles.stageMetaRight}>
+            {dims.width} × {dims.height} PX
+            {isScaled ? ` · SCALED ${scaledPercent}%` : ''}
+          </span>
+        </div>
+
+        <div className={styles.stageCanvas}>
+          <div ref={stageViewportRef} className={styles.stageViewport}>
+            <div
+              className={styles.stageScaler}
+              style={{
+                width: Math.round(MAX_STAGE_WIDTH * scale),
+                height: Math.round(MAX_STAGE_HEIGHT * scale),
+              }}
+            >
+              <div
+                className={styles.stageInner}
+                style={{
+                  width: MAX_STAGE_WIDTH,
+                  height: MAX_STAGE_HEIGHT,
+                  transform: isScaled ? `scale(${scale})` : undefined,
+                }}
+              >
+                <div className={styles.ghostFootprint} aria-hidden="true">
+                  <span className={styles.ghostStamp}>
+                    {MAX_STAGE_WIDTH}×{MAX_STAGE_HEIGHT}
+                  </span>
+                </div>
+
+                <div
+                  className={styles.previewBox}
+                  data-disabled={!settings.hoverPreviews ? 'true' : undefined}
+                  style={{
+                    width: dims.width,
+                    height: dims.height,
+                  }}
+                >
+                  <div
+                    className={styles.mockup}
+                    aria-hidden="true"
+                    style={{
+                      width: MAX_STAGE_WIDTH,
+                      height: MAX_STAGE_HEIGHT,
+                      transform: `scale(${(dims.width - 2) / MAX_STAGE_WIDTH})`,
+                    }}
+                  >
+                    <div className={styles.mockupBrowser}>
+                      <span className={styles.mockupDots}>
+                        <span />
+                        <span />
+                        <span />
+                      </span>
+                      <span className={styles.mockupUrl}>
+                        systems.example.dev/notes/zero-copy-io
+                      </span>
+                    </div>
+                    <div className={styles.mockupAccent} />
+                    <div className={styles.mockupBody}>
+                      <div className={styles.mockupKicker}>
+                        ENGINEERING · 6 MIN READ
+                      </div>
+                      <div className={styles.mockupHeadline}>
+                        Zero-copy ring buffers for predictable tail latency
+                      </div>
+                      <div className={styles.mockupContentRow}>
+                        <div className={styles.mockupArticle}>
+                          <p className={styles.mockupParagraph}>
+                            When a service processes 100k messages per second,
+                            per-request heap allocations dominate p99 latency
+                            more than network serialization.
+                          </p>
+                          <div className={styles.mockupCode}>
+                            <code>ring.reserve(4096).write_all(frame)?;</code>
+                            <code>ring.commit_batch();</code>
+                          </div>
+                        </div>
+                        <div className={styles.mockupMedia}>
+                          <div className={styles.mockupChartLabel}>
+                            P99 LATENCY (MS)
+                          </div>
+                          <div className={styles.mockupBars}>
+                            <span style={{ height: '82%' }} />
+                            <span style={{ height: '64%' }} />
+                            <span style={{ height: '41%' }} />
+                            <span style={{ height: '24%' }} />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <span className={styles.mockupStamp} aria-hidden="true">
+                    {dims.width}×{dims.height}
+                  </span>
+
+                  {!settings.hoverPreviews && (
+                    <div className={styles.disabledOverlay}>
+                      <span className={styles.disabledPill}>
+                        HOVER PREVIEWS DISABLED
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className={styles.row}>
+        <div className={styles.rowText}>
+          <label
+            id="label-hover-previews"
+            htmlFor="switch-hover-previews"
+            className={styles.rowLabel}
+          >
+            Desktop hover previews
+          </label>
+          <p className={styles.rowDesc}>
+            Show a floating screenshot when hovering story links on desktop.
+          </p>
+        </div>
+        <div className={styles.rowControl}>
+          <ToggleSwitch
+            id="switch-hover-previews"
+            labelId="label-hover-previews"
+            checked={settings.hoverPreviews}
+            onToggle={() =>
+              updateSetting('hoverPreviews', !settings.hoverPreviews)
+            }
+          />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function ContentFilters() {
+  const filters = useFilters();
+  const [domainInput, setDomainInput] = useState('');
+  const [keywordInput, setKeywordInput] = useState('');
+
+  return (
+    <section className={styles.section} aria-labelledby="section-content-filters">
+      <div className={styles.sectionHeader}>
+        <h2 id="section-content-filters" className={styles.sectionTitle}>
+          Content filters
+        </h2>
+      </div>
+
+      <div className={styles.filterBlock}>
+        <div className={styles.rowText}>
+          <label htmlFor="mute-domain-input" className={styles.rowLabel}>
+            Muted domains
+          </label>
+          <p className={styles.rowDesc}>
+            Hide stories from specific domains (for example, paywalled or noisy sites).
+          </p>
+        </div>
+        <form
+          className={styles.filterForm}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (muteDomain(domainInput)) {
+              setDomainInput('');
+            }
+          }}
+        >
+          <input
+            id="mute-domain-input"
+            type="text"
+            value={domainInput}
+            onChange={(e) => setDomainInput(e.target.value)}
+            placeholder="e.g. bloomberg.com"
+            className={styles.filterField}
+          />
+          <button type="submit" className={styles.filterAddBtn}>
+            MUTE
+          </button>
+        </form>
+        {filters.mutedDomains.length > 0 && (
+          <div className={styles.chipList}>
+            {filters.mutedDomains.map((domain) => (
+              <button
+                key={domain}
+                type="button"
+                className={styles.chip}
+                aria-label={`Unmute domain ${domain}`}
+                onClick={() => unmuteDomain(domain)}
+              >
+                <span>{domain}</span>
+                <span aria-hidden="true">×</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className={styles.filterBlock}>
+        <div className={styles.rowText}>
+          <label htmlFor="mute-keyword-input" className={styles.rowLabel}>
+            Muted keywords
+          </label>
+          <p className={styles.rowDesc}>
+            Hide stories whose titles contain any of these words or phrases.
+          </p>
+        </div>
+        <form
+          className={styles.filterForm}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (addMutedKeyword(keywordInput)) {
+              setKeywordInput('');
+            }
+          }}
+        >
+          <input
+            id="mute-keyword-input"
+            type="text"
+            value={keywordInput}
+            onChange={(e) => setKeywordInput(e.target.value)}
+            placeholder="e.g. crypto"
+            className={styles.filterField}
+          />
+          <button type="submit" className={styles.filterAddBtn}>
+            MUTE
+          </button>
+        </form>
+        {filters.mutedKeywords.length > 0 && (
+          <div className={styles.chipList}>
+            {filters.mutedKeywords.map((kw) => (
+              <button
+                key={kw}
+                type="button"
+                className={styles.chip}
+                aria-label={`Remove muted keyword ${kw}`}
+                onClick={() => removeMutedKeyword(kw)}
+              >
+                <span>{kw}</span>
+                <span aria-hidden="true">×</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className={styles.row}>
+        <div className={styles.rowText}>
+          <span className={styles.rowLabel}>Hidden stories</span>
+          <p className={styles.rowDesc}>
+            {filters.hiddenCount === 0
+              ? 'No individually hidden stories.'
+              : `${filters.hiddenCount} ${filters.hiddenCount === 1 ? 'story' : 'stories'} hidden from feeds.`}
+          </p>
+        </div>
+        <div className={styles.rowControl}>
+          <button
+            type="button"
+            className={styles.filterAddBtn}
+            disabled={filters.hiddenCount === 0}
+            onClick={() => clearHiddenStories()}
+          >
+            CLEAR HIDDEN
+          </button>
+        </div>
+      </div>
+    </section>
   );
 }

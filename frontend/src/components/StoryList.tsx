@@ -10,6 +10,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
+import { useDialogBackdrop } from "@/hooks/useDialogBackdrop";
 import Link from "next/link";
 import Image from "next/image";
 import { X } from "lucide-react";
@@ -142,21 +143,6 @@ function computeCorridorX(metrics: RowPreviewMetrics, clientX: number): number {
   return metrics.corridorMinX + t * (metrics.corridorMaxX - metrics.corridorMinX);
 }
 
-// The backdrop is the dialog element itself, so a hit on the dialog outside its
-// box is a backdrop hit. Padding inside the box never counts.
-function isBackdropHit(
-  e: React.PointerEvent<HTMLDialogElement> | React.MouseEvent<HTMLDialogElement>
-) {
-  if (e.target !== e.currentTarget) return false;
-  const r = e.currentTarget.getBoundingClientRect();
-  return (
-    e.clientX < r.left ||
-    e.clientX > r.right ||
-    e.clientY < r.top ||
-    e.clientY > r.bottom
-  );
-}
-
 export default function StoryList({
   r2Stories,
   apiStories,
@@ -201,47 +187,7 @@ export default function StoryList({
   const [sortMode, setSortMode] = useState<FeedSortMode>("default");
   const [filterQuery, setFilterQuery] = useState("");
   const [showFiltered, setShowFiltered] = useState(false);
-  const [undoHidden, setUndoHidden] = useState<{ id: number; title: string } | null>(null);
-  const undoTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (undoTimerRef.current !== null) {
-        window.clearTimeout(undoTimerRef.current);
-      }
-    };
-  }, []);
-
-  const handleHideStory = useCallback((item: HNItem) => {
-    if (!hideStory(item.id)) return;
-    setUndoHidden({ id: item.id, title: item.title });
-    if (undoTimerRef.current !== null) {
-      window.clearTimeout(undoTimerRef.current);
-    }
-    undoTimerRef.current = window.setTimeout(() => {
-      undoTimerRef.current = null;
-      setUndoHidden(null);
-    }, 6000);
-  }, []);
-
-  const handleUnhideStory = useCallback((item: HNItem) => {
-    unhideStory(item.id);
-    setUndoHidden((prev) => (prev?.id === item.id ? null : prev));
-  }, []);
-
-  const clearUndoToast = useCallback(() => {
-    setUndoHidden(null);
-    if (undoTimerRef.current !== null) {
-      window.clearTimeout(undoTimerRef.current);
-      undoTimerRef.current = null;
-    }
-  }, []);
-
-  const handleUndoHide = useCallback(() => {
-    if (!undoHidden) return;
-    unhideStory(undoHidden.id);
-    clearUndoToast();
-  }, [undoHidden, clearUndoToast]);
+  const { undoHidden, handleHideStory, handleUnhideStory, clearUndoToast, handleUndoHide } = useHiddenStories();
 
   const readInFeedCount = useMemo(() => {
     let count = 0;
@@ -291,12 +237,7 @@ export default function StoryList({
 
   const itemCount = displayedEntries.length;
 
-  const [visibleCount, setVisibleCount] = useState(BATCH_SIZE);
-
   const settings = useSettings();
-  const { width: previewW, height: previewH } =
-    PREVIEW_DIMENSIONS[settings.previewSize];
-
   const isMobile = useSyncExternalStore(
     subscribeIsMobile,
     getIsMobileSnapshot,
@@ -308,16 +249,7 @@ export default function StoryList({
     rootMargin: "800px",
   });
 
-  // Reveal another batch whenever the sentinel enters view, or whenever new
-  // items arrive while it is already in view. Neither dependency is written by
-  // this effect, so it cannot re-trigger itself.
-  useEffect(() => {
-    if (!inView) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- bridging an external observer subscription
-    setVisibleCount((prev) =>
-      Math.max(BATCH_SIZE, Math.min(prev + BATCH_SIZE, itemCount))
-    );
-  }, [inView, itemCount]);
+  const visibleCount = useVisibleCount(inView, itemCount);
 
   // Fetch more from the API as the revealed window approaches the end of what
   // we hold. Skip while a live text filter is active so a 0-match query does
@@ -367,32 +299,255 @@ export default function StoryList({
   const waitingOnNetwork =
     (loadingMore || preloading) && visibleCount >= itemCount;
 
-  const statusText = waitingOnNetwork
-    ? "Loading more stories..."
-    : trimmedQuery
-      ? itemCount > 0
-        ? `${itemCount} matching ${itemCount === 1 ? "story" : "stories"}`
-        : ""
-      : !moreToCome
-        ? itemCount > 0
-          ? disableReadFilter
-            ? `${itemCount} saved ${itemCount === 1 ? "story" : "stories"}`
-            : hideRead
-              ? `${itemCount} unread ${itemCount === 1 ? "story" : "stories"}`
-              : `End of top ${itemCount} stories`
-          : allItems.length > 0
-            ? ""
-            : "You've reached the end."
-        : "";
+  const statusText = feedStatus(itemCount, allItems.length, waitingOnNetwork, moreToCome,
+    trimmedQuery, disableReadFilter, hideRead);
   void totalAvailable;
 
-  // --- Shared desktop hover preview ---
+  const { handleHoverEnter, handleHoverMove, handleHoverLeave, preview } = useHoverPreview(visibleItems);
+  const { dialog, handleOpenLightbox, activeLightbox } = useLightbox(visibleEntries);
+
+  const handleOpenLightboxFromKeyboard = useCallback(
+    (item: HNItem, triggerEl: HTMLButtonElement | null) => {
+      handleOpenLightbox(item.id, triggerEl, true, "desktop_preview_btn");
+    },
+    [handleOpenLightbox]
+  );
+
+  const { selectedIndex } = useFeedKeyboardNav({
+    items: visibleItems,
+    openInNewTab: settings.openInNewTab,
+    onOpenPreview: handleOpenLightboxFromKeyboard,
+    disabled: activeLightbox !== null,
+  });
+
+  return (
+    <>
+      <FeedControls
+        sortMode={sortMode}
+        setSortMode={setSortMode}
+        filterQuery={filterQuery}
+        setFilterQuery={setFilterQuery}
+        disableReadFilter={disableReadFilter}
+        readInFeedCount={readInFeedCount}
+        filteredOutCount={filteredOutCount}
+        showFiltered={showFiltered}
+        setShowFiltered={setShowFiltered}
+        clearUndoToast={clearUndoToast}
+      />
+
+      {displayedEntries.length === 0 && allItems.length > 0 ? (
+        <EmptyFilter
+          query={trimmedQuery}
+          hideRead={!disableReadFilter && hideRead}
+          count={allItems.length}
+          clearQuery={() => setFilterQuery("")}
+          showHidden={() => setShowFiltered(true)}
+        />
+      ) : (
+        <ol
+          className={styles.list}
+          data-density={settings.density}
+          data-dim-visited={String(settings.dimVisited)}
+          data-clarity-unmask="true"
+        >
+          {visibleEntries.map(({ item, rank, filtered }, idx) => (
+            <NewsItem
+              key={item.id}
+              item={item}
+              rank={rank}
+              visualIndex={idx}
+              storyIndex={idx}
+              selected={idx === selectedIndex}
+              isHidden={filters.hiddenIds.has(item.id)}
+              isFiltered={filtered}
+              mobileView={settings.mobileView}
+              density={settings.density}
+              dimVisited={settings.dimVisited}
+              openInNewTab={settings.openInNewTab}
+              bookmarked={bookmarkedIds.has(item.id)}
+              isRead={readIds.has(item.id)}
+              onToggleBookmark={handleToggleBookmark}
+              onMarkRead={handleMarkRead}
+              onToggleRead={handleToggleRead}
+              onHide={handleHideStory}
+              onUnhide={handleUnhideStory}
+              onHoverEnter={handleHoverEnter}
+              onHoverMove={handleHoverMove}
+              onHoverLeave={handleHoverLeave}
+              onOpenLightbox={handleOpenLightbox}
+            />
+          ))}
+        </ol>
+      )}
+
+      <div role="status" aria-live="polite">
+        {undoHidden && (
+          <div className={styles.undoToast}>
+            <span className={styles.undoText}>
+              Hid &ldquo;{undoHidden.title}&rdquo;
+            </span>
+            <button
+              type="button"
+              className={styles.undoBtn}
+              onClick={handleUndoHide}
+            >
+              UNDO
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div ref={loadTriggerRef} className={pageStyles.loadMore}>
+        <div
+          className={pageStyles.loadingSpinner}
+          role="status"
+          aria-live="polite"
+        >
+          {statusText}
+        </div>
+      </div>
+
+      {preview}
+      {dialog}
+    </>
+  );
+}
+
+function feedStatus(count: number, total: number, waiting: boolean, more: boolean,
+  query: string, saved: boolean, unread: boolean) {
+  if (waiting) return "Loading more stories...";
+  const noun = count === 1 ? "story" : "stories";
+  if (query) return count ? `${count} matching ${noun}` : "";
+  if (more) return "";
+  if (!count) return total ? "" : "You've reached the end.";
+  if (saved) return `${count} saved ${noun}`;
+  if (unread) return `${count} unread ${noun}`;
+  return `End of top ${count} stories`;
+}
+
+function useVisibleCount(inView: boolean, itemCount: number) {
+  const [window, setWindow] = useState({ inView: false, itemCount, count: BATCH_SIZE });
+  if (window.inView === inView && window.itemCount === itemCount) return window.count;
+  const count = inView
+    ? Math.max(BATCH_SIZE, Math.min(window.count + BATCH_SIZE, itemCount))
+    : window.count;
+  setWindow({ inView, itemCount, count });
+  return count;
+}
+
+function FeedControls({
+  sortMode, setSortMode, filterQuery, setFilterQuery, disableReadFilter,
+  readInFeedCount, filteredOutCount, showFiltered, setShowFiltered, clearUndoToast,
+}: {
+  sortMode: FeedSortMode;
+  setSortMode: (mode: FeedSortMode) => void;
+  filterQuery: string;
+  setFilterQuery: (query: string) => void;
+  disableReadFilter: boolean;
+  readInFeedCount: number;
+  filteredOutCount: number;
+  showFiltered: boolean;
+  setShowFiltered: React.Dispatch<React.SetStateAction<boolean>>;
+  clearUndoToast: () => void;
+}) {
+  const filters = useFilters();
+  const { hideRead } = useReadState();
+  return (
+    <div className={styles.controlBar} data-clarity-unmask="true">
+      <div
+        className={styles.sortGroup}
+        role="group"
+        aria-label="Sort loaded stories"
+      >
+        {SORT_OPTIONS.map((opt) => {
+          const active = sortMode === opt.value;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              aria-pressed={active}
+              className={styles.sortBtn}
+              data-active={active ? "true" : undefined}
+              onClick={() => {
+                setSortMode(opt.value);
+                clarityEvent(`feed_sort_${opt.value}`);
+              }}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className={styles.filterControls}>
+        <input
+          type="search"
+          value={filterQuery}
+          onChange={(e) => setFilterQuery(e.target.value)}
+          placeholder="Filter feed..."
+          aria-label="Filter loaded stories by title, domain, or author"
+          className={styles.filterInput}
+        />
+        {!disableReadFilter && (readInFeedCount > 0 || hideRead) && (
+          <button
+            type="button"
+            className={styles.readBarBtn}
+            data-active={hideRead ? "true" : undefined}
+            aria-pressed={hideRead}
+            onClick={() => setHideRead(!hideRead)}
+          >
+            {hideRead
+              ? `Unread (${readInFeedCount} read hidden)`
+              : `Hide read (${readInFeedCount})`}
+          </button>
+        )}
+        {!disableReadFilter && readInFeedCount > 0 && hideRead && (
+          <button
+            type="button"
+            className={styles.readBarLink}
+            onClick={() => clearReadHistory()}
+          >
+            Clear read
+          </button>
+        )}
+        {filteredOutCount > 0 && (
+          <button
+            type="button"
+            className={styles.filteredPill}
+            data-active={showFiltered ? "true" : undefined}
+            aria-pressed={showFiltered}
+            onClick={() => setShowFiltered((prev) => !prev)}
+          >
+            {showFiltered
+              ? `Showing ${filteredOutCount} hidden/muted`
+              : `${filteredOutCount} hidden/muted`}
+          </button>
+        )}
+        {filters.hiddenCount > 0 && showFiltered && (
+          <button
+            type="button"
+            className={styles.clearHiddenBtn}
+            onClick={() => {
+              clearHiddenStories();
+              clearUndoToast();
+              setShowFiltered(false);
+            }}
+          >
+            Clear hidden
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function useHoverPreview(visibleItems: HNItem[]) {
+  const settings = useSettings();
+  const { width: previewW, height: previewH } =
+    PREVIEW_DIMENSIONS[settings.previewSize];
+
   const [displayItem, setDisplayItem] = useState<HNItem | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [derivedShot, setDerivedShot] = useState<{
-    itemId: number;
-    key: string | null;
-  } | null>(null);
   const previewAnchorRef = useRef<HTMLDivElement>(null);
   const pointerPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const activeRowRef = useRef<RowPreviewMetrics | null>(null);
@@ -416,47 +571,34 @@ export default function StoryList({
 
   useEffect(() => clearPreviewTimers, [clearPreviewTimers]);
 
-  useEffect(() => {
-    if (!displayItem || displayItem.shot) return;
-    let cancelled = false;
-    const itemUrl =
-      displayItem.url || `https://news.ycombinator.com/item?id=${displayItem.id}`;
-    shotKeyForUrl(itemUrl).then((key) => {
-      if (!cancelled) {
-        setDerivedShot({ itemId: displayItem.id, key });
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [displayItem]);
-
-  const derivedResolvedForHovered =
-    displayItem !== null &&
-    !displayItem.shot &&
-    derivedShot?.itemId === displayItem.id;
-  const activeHoverKey = displayItem
-    ? displayItem.shot ?? (derivedResolvedForHovered ? derivedShot.key : null)
-    : null;
-  const hoverThumbnailPath = activeHoverKey
-    ? `${R2_BUCKET_URL}/${activeHoverKey}`
-    : null;
-
-  const statusToken = `${displayItem?.id ?? ""}|${activeHoverKey ?? ""}|${
-    displayItem?.shot ? "published" : "derived"
-  }`;
+  const { derivedResolvedForHovered, activeHoverKey, hoverThumbnailPath, statusToken } =
+    usePreviewSource(displayItem);
   const hoverStartedAtRef = useRef<number>(0);
   const [hoverStatus, setHoverStatus] = useState<"loading" | "ready" | "missing">(
     "loading"
   );
   const [seenToken, setSeenToken] = useState(statusToken);
   const [shimmerToken, setShimmerToken] = useState<string | null>(null);
-  const [lastReadyPath, setLastReadyPath] = useState<string | null>(null);
-  const [backdropPath, setBackdropPath] = useState<string | null>(null);
+  const [image, setImage] = useState<{ ready: string | null; backdrop: string | null }>({
+    ready: null, backdrop: null,
+  });
+  const backdropPath = image.backdrop;
+  const rowRemoved = displayItem && !visibleItems.some((item) => item.id === displayItem.id);
+  if (rowRemoved) {
+    setDisplayItem(null);
+    setPreviewOpen(false);
+    setImage({ ready: null, backdrop: null });
+  }
+  useLayoutEffect(() => {
+    if (displayItem) return;
+    clearPreviewTimers();
+    hoveredIdRef.current = null;
+    activeRowRef.current = null;
+  }, [displayItem, clearPreviewTimers]);
 
   if (seenToken !== statusToken) {
     setSeenToken(statusToken);
-    setBackdropPath(displayItem ? lastReadyPath : null);
+    setImage((prev) => ({ ...prev, backdrop: displayItem ? prev.ready : null }));
     setHoverStatus("loading");
   }
   const effectiveHoverStatus =
@@ -560,34 +702,61 @@ export default function StoryList({
           unmountTimerRef.current = null;
           activeRowRef.current = null;
           setDisplayItem(null);
-          setLastReadyPath(null);
-          setBackdropPath(null);
+          setImage({ ready: null, backdrop: null });
         }, FADE_OUT_MS);
       }, CLOSE_GRACE_MS);
     },
     [clearPreviewTimers]
   );
 
-  // If the hovered row unmounts (e.g. hideRead, hide story, or unbookmarking),
-  // dismiss the floating hover preview immediately so it cannot stay stuck.
-  const hoveredRowStillVisible =
-    displayItem !== null &&
-    visibleItems.some((item) => item.id === displayItem.id);
+  const preview = settings.hoverPreviews && displayItem && typeof document !== "undefined" &&
+    createPortal(
+      <div ref={previewAnchorRef} className={styles.previewAnchor}>
+        <div
+          className={styles.preview}
+          data-state={previewOpen ? "open" : "closing"}
+        >
+          <PreviewFrame
+            displayItem={displayItem}
+            backdropPath={backdropPath}
+            hoverThumbnailPath={hoverThumbnailPath}
+            effectiveHoverStatus={effectiveHoverStatus}
+            showLoadingOverlay={showLoadingOverlay}
+            onReady={(path) => {
+              setHoverStatus("ready");
+              setImage((prev) => ({ ...prev, ready: path }));
+              const src = displayItem?.shot
+                ? (displayItem.shot_source ?? "agent")
+                : "derived";
+              if (hoverStartedAtRef.current > 0) {
+                recordPreviewLoad(src, performance.now() - hoverStartedAtRef.current);
+                hoverStartedAtRef.current = 0;
+              }
+              if (
+                displayItem &&
+                !shownHoverIdsRef.current.has(displayItem.id)
+              ) {
+                shownHoverIdsRef.current.add(displayItem.id);
+                clarityEvent("hover_preview_shown");
+              }
+            }}
+            onMissing={() => {
+              setHoverStatus("missing");
+              const src = displayItem?.shot
+                ? (displayItem.shot_source ?? "agent")
+                : "derived";
+              recordPreviewError(src);
+              hoverStartedAtRef.current = 0;
+            }}
+          />
+        </div>
+      </div>,
+      document.body
+    );
+  return { handleHoverEnter, handleHoverMove, handleHoverLeave, preview };
+}
 
-  useEffect(() => {
-    if (displayItem && !hoveredRowStillVisible) {
-      clearPreviewTimers();
-      hoveredIdRef.current = null;
-      activeRowRef.current = null;
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- sync floating portal with unmounted row
-      setPreviewOpen(false);
-      setDisplayItem(null);
-      setLastReadyPath(null);
-      setBackdropPath(null);
-    }
-  }, [displayItem, hoveredRowStillVisible, clearPreviewTimers]);
-
-  // --- Shared swipeable lightbox dialog ---
+function useLightbox(visibleEntries: { item: HNItem; rank: number }[]) {
   const shotStories = useMemo(() => {
     const result: Array<{ item: HNItem; rank: number; shotUrl: string }> = [];
     for (const { item, rank } of visibleEntries) {
@@ -608,7 +777,7 @@ export default function StoryList({
   const shotScrollRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLButtonElement | null>(null);
   const instantOpenRef = useRef(false);
-  const backdropDown = useRef(false);
+  useDialogBackdrop(dialogRef, true);
   const tapStart = useRef<{ x: number; y: number; multi: boolean } | null>(null);
   const activePointers = useRef(0);
   const swipedRef = useRef(false);
@@ -700,488 +869,377 @@ export default function StoryList({
 
   const activeDomain =
     activeLightbox?.item.domain || "news.ycombinator.com";
-  const activeIsSelfPost = activeLightbox
-    ? isHnItemUrl(activeLightbox.item.url)
-    : false;
-  const activeArticleUrl = activeLightbox
-    ? activeIsSelfPost
-      ? `/item?id=${activeLightbox.item.id}`
-      : activeLightbox.item.url!
-    : "";
-  const activeCommentsUrl = activeLightbox
-    ? `/item?id=${activeLightbox.item.id}`
-    : "";
-
-  const handleOpenLightboxFromKeyboard = useCallback(
-    (item: HNItem, triggerEl: HTMLButtonElement | null) => {
-      handleOpenLightbox(item.id, triggerEl, true, "desktop_preview_btn");
-    },
-    [handleOpenLightbox]
-  );
-
-  const { selectedIndex } = useFeedKeyboardNav({
-    items: visibleItems,
-    openInNewTab: settings.openInNewTab,
-    onOpenPreview: handleOpenLightboxFromKeyboard,
-    disabled: activeLightbox !== null,
-  });
-
-  return (
-    <>
-      <div className={styles.controlBar} data-clarity-unmask="true">
-        <div
-          className={styles.sortGroup}
-          role="group"
-          aria-label="Sort loaded stories"
-        >
-          {SORT_OPTIONS.map((opt) => {
-            const active = sortMode === opt.value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                aria-pressed={active}
-                className={styles.sortBtn}
-                data-active={active ? "true" : undefined}
-                onClick={() => {
-                  setSortMode(opt.value);
-                  clarityEvent(`feed_sort_${opt.value}`);
-                }}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className={styles.filterControls}>
-          <input
-            type="search"
-            value={filterQuery}
-            onChange={(e) => setFilterQuery(e.target.value)}
-            placeholder="Filter feed..."
-            aria-label="Filter loaded stories by title, domain, or author"
-            className={styles.filterInput}
-          />
-          {!disableReadFilter && (readInFeedCount > 0 || hideRead) && (
-            <button
-              type="button"
-              className={styles.readBarBtn}
-              data-active={hideRead ? "true" : undefined}
-              aria-pressed={hideRead}
-              onClick={() => setHideRead(!hideRead)}
-            >
-              {hideRead
-                ? `Unread (${readInFeedCount} read hidden)`
-                : `Hide read (${readInFeedCount})`}
-            </button>
-          )}
-          {!disableReadFilter && readInFeedCount > 0 && hideRead && (
-            <button
-              type="button"
-              className={styles.readBarLink}
-              onClick={() => clearReadHistory()}
-            >
-              Clear read
-            </button>
-          )}
-          {filteredOutCount > 0 && (
-            <button
-              type="button"
-              className={styles.filteredPill}
-              data-active={showFiltered ? "true" : undefined}
-              aria-pressed={showFiltered}
-              onClick={() => setShowFiltered((prev) => !prev)}
-            >
-              {showFiltered
-                ? `Showing ${filteredOutCount} hidden/muted`
-                : `${filteredOutCount} hidden/muted`}
-            </button>
-          )}
-          {filters.hiddenCount > 0 && showFiltered && (
-            <button
-              type="button"
-              className={styles.clearHiddenBtn}
-              onClick={() => {
-                clearHiddenStories();
-                clearUndoToast();
-                setShowFiltered(false);
-              }}
-            >
-              Clear hidden
-            </button>
-          )}
-        </div>
-      </div>
-
-      {displayedEntries.length === 0 && allItems.length > 0 ? (
-        <div className={styles.emptyFilter}>
-          <p>
-            {trimmedQuery
-              ? "No stories match your current filter."
-              : !disableReadFilter && hideRead
-                ? `You have read all ${allItems.length} loaded stories in this feed.`
-                : "No stories match your current filter."}
-          </p>
-          <button
-            type="button"
-            className={styles.resetFilterBtn}
-            onClick={() => {
-              if (trimmedQuery) {
-                setFilterQuery("");
-              } else if (!disableReadFilter && hideRead) {
-                setHideRead(false);
-              } else {
-                setShowFiltered(true);
-              }
-            }}
-          >
-            {trimmedQuery
-              ? "Clear search filter"
-              : !disableReadFilter && hideRead
-                ? "Show read stories"
-                : "Show hidden/muted stories"}
-          </button>
-        </div>
-      ) : (
-        <ol
-          className={styles.list}
-          data-density={settings.density}
-          data-dim-visited={String(settings.dimVisited)}
-          data-clarity-unmask="true"
-        >
-          {visibleEntries.map(({ item, rank, filtered }, idx) => (
-            <NewsItem
-              key={item.id}
-              item={item}
-              rank={rank}
-              visualIndex={idx}
-              storyIndex={idx}
-              selected={idx === selectedIndex}
-              isHidden={filters.hiddenIds.has(item.id)}
-              isFiltered={filtered}
-              mobileView={settings.mobileView}
-              density={settings.density}
-              dimVisited={settings.dimVisited}
-              openInNewTab={settings.openInNewTab}
-              bookmarked={bookmarkedIds.has(item.id)}
-              isRead={readIds.has(item.id)}
-              onToggleBookmark={handleToggleBookmark}
-              onMarkRead={handleMarkRead}
-              onToggleRead={handleToggleRead}
-              onHide={handleHideStory}
-              onUnhide={handleUnhideStory}
-              onHoverEnter={handleHoverEnter}
-              onHoverMove={handleHoverMove}
-              onHoverLeave={handleHoverLeave}
-              onOpenLightbox={handleOpenLightbox}
-            />
-          ))}
-        </ol>
-      )}
-
-      <div role="status" aria-live="polite">
-        {undoHidden && (
-          <div className={styles.undoToast}>
-            <span className={styles.undoText}>
-              Hid &ldquo;{undoHidden.title}&rdquo;
-            </span>
-            <button
-              type="button"
-              className={styles.undoBtn}
-              onClick={handleUndoHide}
-            >
-              UNDO
-            </button>
-          </div>
-        )}
-      </div>
-
-      <div ref={loadTriggerRef} className={pageStyles.loadMore}>
-        <div
-          className={pageStyles.loadingSpinner}
-          role="status"
-          aria-live="polite"
-        >
-          {statusText}
-        </div>
-      </div>
-
-      {settings.hoverPreviews &&
-        displayItem &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div ref={previewAnchorRef} className={styles.previewAnchor}>
-            <div
-              className={styles.preview}
-              data-state={previewOpen ? "open" : "closing"}
-            >
-              <div
-                className={styles.previewFrame}
-                style={
-                  {
-                    "--preview-w": `${previewW}px`,
-                    "--preview-h": `${previewH}px`,
-                  } as React.CSSProperties
-                }
-              >
-                {backdropPath &&
-                  backdropPath !== hoverThumbnailPath &&
-                  effectiveHoverStatus !== "missing" &&
-                  !showLoadingOverlay && (
-                    <Image
-                      src={backdropPath}
-                      alt=""
-                      aria-hidden="true"
-                      width={previewW}
-                      height={previewH}
-                      loading="eager"
-                      className={styles.previewImgPrev}
-                    />
-                  )}
-
-                {hoverThumbnailPath && effectiveHoverStatus !== "missing" && (
-                  <Image
-                    key={hoverThumbnailPath}
-                    src={hoverThumbnailPath}
-                    alt=""
-                    aria-hidden="true"
-                    width={previewW}
-                    height={previewH}
-                    loading="eager"
-                    onLoad={() => {
-                      setHoverStatus("ready");
-                      setLastReadyPath(hoverThumbnailPath);
-                      const src = displayItem?.shot
-                        ? (displayItem.shot_source ?? "agent")
-                        : "derived";
-                      if (hoverStartedAtRef.current > 0) {
-                        recordPreviewLoad(src, performance.now() - hoverStartedAtRef.current);
-                        hoverStartedAtRef.current = 0;
-                      }
-                      if (
-                        displayItem &&
-                        !shownHoverIdsRef.current.has(displayItem.id)
-                      ) {
-                        shownHoverIdsRef.current.add(displayItem.id);
-                        clarityEvent("hover_preview_shown");
-                      }
-                    }}
-                    onError={() => {
-                      setHoverStatus("missing");
-                      const src = displayItem?.shot
-                        ? (displayItem.shot_source ?? "agent")
-                        : "derived";
-                      recordPreviewError(src);
-                      hoverStartedAtRef.current = 0;
-                    }}
-                    data-state={effectiveHoverStatus}
-                    className={styles.previewImg}
-                  />
-                )}
-
-                {(showLoadingOverlay || effectiveHoverStatus === "missing") && (
-                  <div className={styles.previewOverlay}>
-                    {showLoadingOverlay ? (
-                      <>
-                        <span className={styles.shimmer} aria-hidden="true" />
-                        <span className={styles.previewLabel}>
-                          Loading preview
-                        </span>
-                      </>
-                    ) : (
-                      <span className={styles.previewLabel}>
-                        No preview yet
-                        <span className={styles.previewSub}>
-                          Capture queued ·{" "}
-                          {displayItem.domain || "news.ycombinator.com"}
-                        </span>
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
-
-      <dialog
-        ref={dialogRef}
-        className={styles.shotDialog}
-        aria-label={
-          activeLightbox ? `Preview of ${activeDomain}` : "Page preview"
+  const dialog = (
+    <dialog
+      ref={dialogRef}
+      className={styles.shotDialog}
+      aria-label={
+        activeLightbox ? `Preview of ${activeDomain}` : "Page preview"
+      }
+      aria-describedby="shot-lightbox-hint"
+      onKeyDown={(e) => {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          navigateLightbox(-1);
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          navigateLightbox(1);
         }
+      }}
+      onClose={() => {
+        setLightboxId(null);
+        setZoomed(false);
+        activePointers.current = 0;
+        tapStart.current = null;
+        swipedRef.current = false;
+        // Safari does not focus buttons on tap, so native focus return is
+        // unreliable. Always hand focus back to the trigger button.
+        returnFocusRef.current?.focus({ preventScroll: true });
+      }}
+    >
+      <button
+        type="button"
+        className={styles.shotDialogClose}
+        aria-label="Close preview"
+        onClick={() => dialogRef.current?.close()}
+      >
+        <X size={20} aria-hidden="true" />
+      </button>
+
+      <div
+        ref={shotScrollRef}
+        className={styles.shotDialogScroll}
+        data-zoomed={zoomed || undefined}
+        tabIndex={0}
+        role="region"
+        aria-label="Screenshot"
         aria-describedby="shot-lightbox-hint"
-        onPointerDown={(e) => {
-          backdropDown.current = isBackdropHit(e);
-        }}
-        onClick={(e) => {
-          if (backdropDown.current && isBackdropHit(e)) {
-            e.currentTarget.close();
-          }
-          backdropDown.current = false;
-        }}
         onKeyDown={(e) => {
-          if (e.key === "ArrowLeft") {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            navigateLightbox(-1);
-          } else if (e.key === "ArrowRight") {
-            e.preventDefault();
-            navigateLightbox(1);
+            setZoom(!zoomed);
           }
         }}
-        onClose={() => {
-          setLightboxId(null);
-          setZoomed(false);
-          activePointers.current = 0;
+        onPointerDown={(e) => {
+          activePointers.current += 1;
+          if (activePointers.current > 1) {
+            if (tapStart.current) tapStart.current.multi = true;
+          } else {
+            tapStart.current = { x: e.clientX, y: e.clientY, multi: false };
+            swipedRef.current = false;
+          }
+        }}
+        onPointerUp={(e) => {
+          activePointers.current = Math.max(0, activePointers.current - 1);
+          const start = tapStart.current;
+          if (!zoomed && start && !start.multi) {
+            const dx = e.clientX - start.x;
+            const dy = e.clientY - start.y;
+            if (
+              Math.abs(dx) >= SWIPE_THRESHOLD &&
+              Math.abs(dx) > Math.abs(dy)
+            ) {
+              swipedRef.current = true;
+              tapStart.current = null;
+              navigateLightbox(dx < 0 ? 1 : -1);
+            }
+          }
+        }}
+        onPointerCancel={() => {
+          activePointers.current = Math.max(0, activePointers.current - 1);
           tapStart.current = null;
           swipedRef.current = false;
-          // Safari does not focus buttons on tap, so native focus return is
-          // unreliable. Always hand focus back to the trigger button.
-          returnFocusRef.current?.focus({ preventScroll: true });
         }}
       >
-        <button
-          type="button"
-          className={styles.shotDialogClose}
-          aria-label="Close preview"
-          onClick={() => dialogRef.current?.close()}
-        >
-          <X size={20} aria-hidden="true" />
-        </button>
-
-        <div
-          ref={shotScrollRef}
-          className={styles.shotDialogScroll}
-          data-zoomed={zoomed || undefined}
-          tabIndex={0}
-          role="region"
-          aria-label="Screenshot"
-          aria-describedby="shot-lightbox-hint"
-          onKeyDown={(e) => {
-            if (e.target !== e.currentTarget) return;
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              setZoom(!zoomed);
-            }
-          }}
-          onPointerDown={(e) => {
-            activePointers.current += 1;
-            if (activePointers.current > 1) {
-              if (tapStart.current) tapStart.current.multi = true;
-            } else {
-              tapStart.current = { x: e.clientX, y: e.clientY, multi: false };
-              swipedRef.current = false;
-            }
-          }}
-          onPointerUp={(e) => {
-            activePointers.current = Math.max(0, activePointers.current - 1);
-            const start = tapStart.current;
-            if (!zoomed && start && !start.multi) {
-              const dx = e.clientX - start.x;
-              const dy = e.clientY - start.y;
-              if (
-                Math.abs(dx) >= SWIPE_THRESHOLD &&
-                Math.abs(dx) > Math.abs(dy)
-              ) {
-                swipedRef.current = true;
-                tapStart.current = null;
-                navigateLightbox(dx < 0 ? 1 : -1);
-              }
-            }
-          }}
-          onPointerCancel={() => {
-            activePointers.current = Math.max(0, activePointers.current - 1);
-            tapStart.current = null;
-            swipedRef.current = false;
-          }}
-        >
-          {activeLightbox && (
-            <Image
-              key={activeLightbox.shotUrl}
-              src={activeLightbox.shotUrl}
-              alt={`Screenshot of ${activeDomain}`}
-              width={1280}
-              height={720}
-              loading="eager"
-              draggable={false}
-              onClick={(e) => {
-                if (swipedRef.current) {
-                  swipedRef.current = false;
-                  return;
-                }
-                const start = tapStart.current;
-                tapStart.current = null;
-                // detail 0 is a synthetic click; pointer clicks need a clean tap.
-                if (
-                  e.detail !== 0 &&
-                  (!start ||
-                    start.multi ||
-                    Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8)
-                ) {
-                  return;
-                }
-                const box = shotScrollRef.current?.getBoundingClientRect();
-                if (!box) return;
-                setZoom(!zoomed, e.clientX - box.left, e.clientY - box.top);
-              }}
-            />
-          )}
-        </div>
-
         {activeLightbox && (
-          <div className={styles.shotDialogBar}>
-            <div className={styles.shotDialogMeta}>
-              <span className={styles.shotDialogTitle}>
-                #{activeLightbox.rank} · {activeDomain}
-              </span>
-              <span id="shot-lightbox-hint" className={styles.shotDialogHint}>
-                Tap to zoom · Swipe to browse
-              </span>
-            </div>
-            <div className={styles.shotDialogActions}>
-              {activeIsSelfPost ? (
-                <Link
-                  href={activeArticleUrl}
-                  className={styles.shotDialogLink}
-                  onClick={() => {
-                    markAsRead(activeLightbox.item.id);
-                    clarityEvent("lightbox_open_article");
-                    dialogRef.current?.close();
-                  }}
-                >
-                  Post
-                </Link>
-              ) : (
-                <a
-                  href={activeArticleUrl}
-                  target={settings.openInNewTab ? "_blank" : undefined}
-                  rel={settings.openInNewTab ? "noopener noreferrer" : undefined}
-                  className={styles.shotDialogLink}
-                  onClick={() => {
-                    markAsRead(activeLightbox.item.id);
-                    clarityEvent("lightbox_open_article");
-                  }}
-                >
-                  Article
-                </a>
-              )}
-              <Link
-                href={activeCommentsUrl}
-                className={styles.shotDialogLink}
-                onClick={() => {
-                  markAsRead(activeLightbox.item.id);
-                  clarityEvent("lightbox_open_comments");
-                  dialogRef.current?.close();
-                }}
-              >
-                Comments
-              </Link>
-            </div>
-          </div>
+          <Image
+            key={activeLightbox.shotUrl}
+            src={activeLightbox.shotUrl}
+            alt={`Screenshot of ${activeDomain}`}
+            width={1280}
+            height={720}
+            loading="eager"
+            draggable={false}
+            onClick={(e) => {
+              if (swipedRef.current) {
+                swipedRef.current = false;
+                return;
+              }
+              const start = tapStart.current;
+              tapStart.current = null;
+              // detail 0 is a synthetic click; pointer clicks need a clean tap.
+              if (
+                e.detail !== 0 &&
+                (!start ||
+                  start.multi ||
+                  Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8)
+              ) {
+                return;
+              }
+              const box = shotScrollRef.current?.getBoundingClientRect();
+              if (!box) return;
+              setZoom(!zoomed, e.clientX - box.left, e.clientY - box.top);
+            }}
+          />
         )}
-      </dialog>
-    </>
+      </div>
+
+      {activeLightbox && (
+        <LightboxBar activeLightbox={activeLightbox} close={() => dialogRef.current?.close()} />
+      )}
+    </dialog>
+  );
+  return { dialog, handleOpenLightbox, activeLightbox };
+}
+
+function useHiddenStories() {
+  const [undoHidden, setUndoHidden] = useState<{ id: number; title: string } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleHideStory = useCallback((item: HNItem) => {
+    if (!hideStory(item.id)) return;
+    setUndoHidden({ id: item.id, title: item.title });
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+    }
+    undoTimerRef.current = window.setTimeout(() => {
+      undoTimerRef.current = null;
+      setUndoHidden(null);
+    }, 6000);
+  }, []);
+
+  const handleUnhideStory = useCallback((item: HNItem) => {
+    unhideStory(item.id);
+    setUndoHidden((prev) => (prev?.id === item.id ? null : prev));
+  }, []);
+
+  const clearUndoToast = useCallback(() => {
+    setUndoHidden(null);
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+  }, []);
+
+  const handleUndoHide = useCallback(() => {
+    if (!undoHidden) return;
+    unhideStory(undoHidden.id);
+    clearUndoToast();
+  }, [undoHidden, clearUndoToast]);
+  return { undoHidden, handleHideStory, handleUnhideStory, clearUndoToast, handleUndoHide };
+}
+
+function EmptyFilter({ query, hideRead, count, clearQuery, showHidden }: {
+  query: string;
+  hideRead: boolean;
+  count: number;
+  clearQuery: () => void;
+  showHidden: () => void;
+}) {
+  const allRead = !query && hideRead;
+  return (
+    <div className={styles.emptyFilter}>
+      <p>{allRead ? `You have read all ${count} loaded stories in this feed.` : "No stories match your current filter."}</p>
+      <button
+        type="button"
+        className={styles.resetFilterBtn}
+        onClick={query ? clearQuery : allRead ? () => setHideRead(false) : showHidden}
+      >
+        {query ? "Clear search filter" : allRead ? "Show read stories" : "Show hidden/muted stories"}
+      </button>
+    </div>
+  );
+}
+
+function usePreviewSource(displayItem: HNItem | null) {
+  const [derivedShot, setDerivedShot] = useState<{
+    itemId: number;
+    key: string | null;
+  } | null>(null);
+  useEffect(() => {
+    if (!displayItem || displayItem.shot) return;
+    let cancelled = false;
+    const itemUrl =
+      displayItem.url || `https://news.ycombinator.com/item?id=${displayItem.id}`;
+    shotKeyForUrl(itemUrl).then((key) => {
+      if (!cancelled) {
+        setDerivedShot({ itemId: displayItem.id, key });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [displayItem]);
+
+  const derivedResolvedForHovered =
+    displayItem !== null &&
+    !displayItem.shot &&
+    derivedShot?.itemId === displayItem.id;
+  const activeHoverKey = displayItem
+    ? displayItem.shot ?? (derivedResolvedForHovered ? derivedShot.key : null)
+    : null;
+  const hoverThumbnailPath = activeHoverKey
+    ? `${R2_BUCKET_URL}/${activeHoverKey}`
+    : null;
+
+  const statusToken = `${displayItem?.id ?? ""}|${activeHoverKey ?? ""}|${
+    displayItem?.shot ? "published" : "derived"
+  }`;
+  return { derivedResolvedForHovered, activeHoverKey, hoverThumbnailPath, statusToken };
+}
+
+function PreviewOverlay({ loading, domain }: { loading: boolean; domain?: string }) {
+  return (
+    <div className={styles.previewOverlay}>
+      {loading ? (
+        <>
+          <span className={styles.shimmer} aria-hidden="true" />
+          <span className={styles.previewLabel}>
+            Loading preview
+          </span>
+        </>
+      ) : (
+        <span className={styles.previewLabel}>
+          No preview yet
+          <span className={styles.previewSub}>
+            Capture queued ·{" "}
+            {domain || "news.ycombinator.com"}
+          </span>
+        </span>
+      )}
+    </div>
+  );
+}
+
+function LightboxBar({ activeLightbox, close }: {
+  activeLightbox: { item: HNItem; rank: number };
+  close: () => void;
+}) {
+  const settings = useSettings();
+  const activeDomain = activeLightbox.item.domain || "news.ycombinator.com";
+  const activeIsSelfPost = isHnItemUrl(activeLightbox.item.url);
+  const activeCommentsUrl = `/item?id=${activeLightbox.item.id}`;
+  const activeArticleUrl = activeIsSelfPost ? activeCommentsUrl : activeLightbox.item.url!;
+  return (
+    <div className={styles.shotDialogBar}>
+      <div className={styles.shotDialogMeta}>
+        <span className={styles.shotDialogTitle}>
+          #{activeLightbox.rank} · {activeDomain}
+        </span>
+        <span id="shot-lightbox-hint" className={styles.shotDialogHint}>
+          Tap to zoom · Swipe to browse
+        </span>
+      </div>
+      <div className={styles.shotDialogActions}>
+        {activeIsSelfPost ? (
+          <Link
+            href={activeArticleUrl}
+            className={styles.shotDialogLink}
+            onClick={() => {
+              markAsRead(activeLightbox.item.id);
+              clarityEvent("lightbox_open_article");
+              close();
+            }}
+          >
+            Post
+          </Link>
+        ) : (
+          <a
+            href={activeArticleUrl}
+            target={settings.openInNewTab ? "_blank" : undefined}
+            rel={settings.openInNewTab ? "noopener noreferrer" : undefined}
+            className={styles.shotDialogLink}
+            onClick={() => {
+              markAsRead(activeLightbox.item.id);
+              clarityEvent("lightbox_open_article");
+            }}
+          >
+            Article
+          </a>
+        )}
+        <Link
+          href={activeCommentsUrl}
+          className={styles.shotDialogLink}
+          onClick={() => {
+            markAsRead(activeLightbox.item.id);
+            clarityEvent("lightbox_open_comments");
+            close();
+          }}
+        >
+          Comments
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+function PreviewFrame({
+  displayItem, backdropPath, hoverThumbnailPath, effectiveHoverStatus,
+  showLoadingOverlay, onReady, onMissing,
+}: {
+  displayItem: HNItem;
+  backdropPath: string | null;
+  hoverThumbnailPath: string | null;
+  effectiveHoverStatus: "ready" | "loading" | "missing";
+  showLoadingOverlay: boolean;
+  onReady: (path: string) => void;
+  onMissing: () => void;
+}) {
+  const { previewSize } = useSettings();
+  const { width: previewW, height: previewH } = PREVIEW_DIMENSIONS[previewSize];
+  return (
+    <div
+      className={styles.previewFrame}
+      style={
+        {
+          "--preview-w": `${previewW}px`,
+          "--preview-h": `${previewH}px`,
+        } as React.CSSProperties
+      }
+    >
+      {backdropPath &&
+        backdropPath !== hoverThumbnailPath &&
+        effectiveHoverStatus !== "missing" &&
+        !showLoadingOverlay && (
+          <Image
+            src={backdropPath}
+            alt=""
+            aria-hidden="true"
+            width={previewW}
+            height={previewH}
+            loading="eager"
+            className={styles.previewImgPrev}
+          />
+        )}
+
+      {hoverThumbnailPath && effectiveHoverStatus !== "missing" && (
+        <Image
+          key={hoverThumbnailPath}
+          src={hoverThumbnailPath}
+          alt=""
+          aria-hidden="true"
+          width={previewW}
+          height={previewH}
+          loading="eager"
+          onLoad={() => onReady(hoverThumbnailPath)}
+          onError={onMissing}
+          data-state={effectiveHoverStatus}
+          className={styles.previewImg}
+        />
+      )}
+
+      {(showLoadingOverlay || effectiveHoverStatus === "missing") && (
+        <PreviewOverlay loading={showLoadingOverlay} domain={displayItem.domain} />
+      )}
+    </div>
   );
 }
