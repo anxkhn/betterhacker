@@ -3,12 +3,13 @@
  * Images are posted back rather than written to R2 directly, so AGENT_TOKEN is
  * the only credential this machine needs.
  */
-import { access, constants } from 'node:fs/promises';
-import { hostname } from 'node:os';
+import { access, constants, readdir, rm, stat } from 'node:fs/promises';
+import { hostname, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { loadHosts } from './blocker.ts';
 import { publicTarget, startPublicProxy } from './public-proxy.ts';
-import { DEFAULT_RENDER, Renderer } from './render.ts';
+import { CaptureError, DEFAULT_RENDER, Renderer } from './render.ts';
 
 interface Job {
   urlKey: string;
@@ -18,6 +19,8 @@ interface Job {
 
 const WORKER_URL = (process.env.WORKER_URL ?? '').replace(/\/+$/, '');
 const AGENT_TOKEN = process.env.AGENT_TOKEN ?? '';
+// Chromium and the PDF tools inherit the environment.
+delete process.env.AGENT_TOKEN;
 const AGENT_ID = process.env.AGENT_ID ?? `${hostname()}-${process.pid}`;
 const CONCURRENCY = Number.parseInt(process.env.CONCURRENCY ?? '4', 10);
 const BUSY_POLL_MS = Number.parseInt(process.env.BUSY_POLL_MS ?? '500', 10);
@@ -46,6 +49,13 @@ try {
   console.warn('1Hosts list not found; running public proxy without ad-host blocklist');
   hosts = new Set();
 }
+// A crash leaves the profile of the page on disk. Keep recent ones: another runner may use them.
+for (const name of await readdir(tmpdir())) {
+  if (!/^betterhacker-(capture|pdf)-/.test(name)) continue;
+  const path = join(tmpdir(), name);
+  const info = await stat(path).catch(() => undefined);
+  if (info && Date.now() - info.mtimeMs > 3_600_000) await rm(path, { recursive: true, force: true }).catch(() => undefined);
+}
 let activeRenderer: Renderer | undefined;
 const proxy = await startPublicProxy({
   hosts,
@@ -73,12 +83,6 @@ const INFRA_BREAKER_THRESHOLD = 3;
 const INFRA_BREAKER_PAUSE_MS = 510_000;
 const inFlight = new Set<Promise<void>>();
 let wakeSleep: (() => void) | undefined;
-
-function isInfraFailure(message: string): boolean {
-  return /Failed to launch|executable doesn't exist|uBOL extension missing|uBOL filtering did not initialize|serviceworker|Target page, context or browser has been closed|Renderer closed/i.test(
-    message
-  );
-}
 
 const sleep = (ms: number) =>
   new Promise<void>((resolve) => {
@@ -116,16 +120,19 @@ async function complete(job: Job, image: Buffer): Promise<void> {
     }
   );
   if (!res.ok) {
-    throw new Error(`complete ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    const message = `complete ${res.status}: ${(await res.text()).slice(0, 200)}`;
+    // The Worker refuses this image, so the same page would fail again.
+    if (res.status === 400 || res.status === 413) throw new CaptureError('capture_failed', message);
+    throw new Error(message);
   }
   await res.body?.cancel().catch(() => undefined);
 }
 
-async function reportFailure(job: Job, error: string): Promise<void> {
+async function reportFailure(job: Job, error: string, infra = false): Promise<void> {
   await fetch(`${WORKER_URL}/jobs/fail`, {
     method: 'POST',
     headers: { ...authHeaders, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ key: job.urlKey, error: error.slice(0, 500) }),
+    body: JSON.stringify({ key: job.urlKey, error: error.slice(0, 500), infra }),
     signal: AbortSignal.timeout(15_000),
   }).catch(() => undefined);
 }
@@ -140,11 +147,12 @@ async function processJob(job: Job): Promise<void> {
     consecutiveInfraFailures = 0;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    if (isInfraFailure(message)) {
+    if (err instanceof CaptureError && err.code === 'renderer_failed') {
       consecutiveInfraFailures++;
       console.error(
         `infra fail (${consecutiveInfraFailures}/${INFRA_BREAKER_THRESHOLD}) ${job.urlKey} ${message}`
       );
+      await reportFailure(job, message, true);
       return;
     }
     consecutiveInfraFailures = 0;
@@ -161,6 +169,7 @@ async function processJob(job: Job): Promise<void> {
     // Failing to reach the Worker is our problem, not the URL's: reporting it
     // would burn one of that URL's limited attempts.
     const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof CaptureError) await reportFailure(job, message);
     console.error(`upload failed ${job.urlKey}: ${message}`);
   }
 }

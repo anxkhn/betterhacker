@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from 'next/navigation';
 import styles from './Footer.module.css';
 import { clarityEvent } from '@/lib/clarity';
 import KeyboardShortcutsDialog from './KeyboardShortcutsDialog';
@@ -18,7 +17,6 @@ const LINKS = [
 ];
 
 export default function Footer() {
-  const router = useRouter();
   const { helpOpen, setHelpOpen } = useGlobalKeyboardShortcuts();
 
   const handleSearch = (e: React.FormEvent<HTMLFormElement>) => {
@@ -26,7 +24,8 @@ export default function Footer() {
     const formData = new FormData(e.currentTarget);
     const q = String(formData.get('q') ?? '').trim();
     clarityEvent('search_submit_footer');
-    router.push(q ? `/search?q=${encodeURIComponent(q)}` : '/search');
+    // Load the document again: Clarity must not run on the search page, see initClarity.
+    window.location.assign(`${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/search/?q=${encodeURIComponent(q)}`);
   };
 
   return (

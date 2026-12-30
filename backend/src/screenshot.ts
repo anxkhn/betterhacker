@@ -1,4 +1,3 @@
-import puppeteer, { type BrowserWorker } from '@cloudflare/puppeteer';
 import {
   buildFallbackCardData,
   detectResponseBlocker,
@@ -10,17 +9,10 @@ import {
   isTwitterUrl,
   renderFallbackCardHtml,
   type StoryHint,
-} from '../../agent/src/fallback-card';
-
-/**
- * Quick Actions bill browser hours only. Browser Sessions bill browser hours
- * plus concurrent browsers, so they are used only as a fallback for pages that
- * need interaction. A fallback doubles the time spent on a bad URL, so it is
- * only safe alongside the retry cap in store.ts.
- */
+} from '../../agent/src/fallback-card.ts';
 
 /** Declared locally: quickAction() postdates many published workers-types versions. */
-export interface BrowserRunBinding extends BrowserWorker {
+export interface BrowserRunBinding {
   quickAction(action: 'screenshot', options: Record<string, unknown>): Promise<Response>;
 }
 
@@ -42,7 +34,7 @@ export interface CaptureResult {
   body: Uint8Array;
   /** Browser time actually billed, per the X-Browser-Ms-Used response header. */
   browserMs: number;
-  tier: 'quick' | 'session' | 'card';
+  tier: 'quick' | 'card';
 }
 
 export const DEFAULT_CAPTURE: CaptureConfig = {
@@ -63,8 +55,13 @@ const FALLBACK_HTTP_STATUSES = new Set([403, 429, 503]);
 
 const REJECT_RESOURCE_TYPES = ['media', 'websocket', 'eventsource', 'manifest'];
 
+/** Hosts that are never public. The browser follows redirects itself, so preflight alone is not enough. */
+export const PRIVATE_HOST_PATTERN =
+  '^(https?|wss?):\\/\\/([^/?#]*@)?(\\[|\\d+\\.\\d+\\.\\d+\\.\\d+([:/?#]|$)|([^/?#]*\\.)?(localhost|local|internal)\\.?([:/?#]|$))';
+
 /** Curated high-frequency ad, tracker, and CMP script hosts for Quick Actions. */
 const REJECT_REQUEST_PATTERNS = [
+  PRIVATE_HOST_PATTERN,
   '^https?:\\/\\/([^/]+\\.)?(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|google-analytics\\.com|googletagmanager\\.com|adservice\\.google\\.com|amazon-adsystem\\.com|adnxs\\.com|criteo\\.com|taboola\\.com|outbrain\\.com|pubmatic\\.com|rubiconproject\\.com|openx\\.net|casalemedia\\.com|indexww\\.com|scorecardresearch\\.com|quantserve\\.com|hotjar\\.com|clarity\\.ms|segment\\.io|mixpanel\\.com|amplitude\\.com|fullstory\\.com|intercom\\.io|drift\\.com)\\/',
   '^https?:\\/\\/([^/]+\\.)?(cookielaw\\.org|onetrust\\.com|cookiebot\\.com|didomi\\.io|usercentrics\\.eu|trustarc\\.com|truste\\.com|osano\\.com|quantcast\\.mgr\\.consensu\\.org|privacy-mgmt\\.com|consentmanager\\.net|cookieyes\\.com|iubenda\\.com|evidon\\.com|transcend\\.io)\\/',
 ];
@@ -219,17 +216,40 @@ const PREPARE_SCRIPT = `(() => {
   }, 600);
 })();`;
 
-class CaptureError extends Error {
-  constructor(message: string, readonly retryable: boolean) {
+export class CaptureError extends Error {
+  readonly browserMs: number;
+  readonly throttled: boolean;
+  constructor(message: string, browserMs: number, throttled = false) {
     super(message);
+    this.browserMs = browserMs;
+    this.throttled = throttled;
     this.name = 'CaptureError';
   }
 }
 
+// actionTimeout limits the whole request, so no capture can use more than its reservation.
+export const CAPTURE_RESERVATION_MS = 20_000;
+
 function browserMsFrom(res: Response): number {
   const raw = res.headers.get('X-Browser-Ms-Used');
   const n = raw ? Number.parseInt(raw, 10) : NaN;
-  return Number.isFinite(n) ? n : 0;
+  if (Number.isFinite(n) && n >= 0) return n;
+  return res.status === 429 ? 0 : CAPTURE_RESERVATION_MS;
+}
+
+async function readCapture(res: Response, tier: CaptureResult['tier']): Promise<CaptureResult> {
+  const browserMs = browserMsFrom(res);
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => '')).slice(0, 300);
+    throw new CaptureError(
+      `quickAction ${tier} ${res.status}: ${detail}`, browserMs, res.status === 429
+    );
+  }
+  const body = new Uint8Array(await res.arrayBuffer());
+  if (body.byteLength === 0) {
+    throw new CaptureError(`quickAction ${tier} returned an empty body`, browserMs);
+  }
+  return { body, browserMs, tier };
 }
 
 interface PreflightResult {
@@ -250,17 +270,7 @@ function isSafePublicUrl(raw: string): URL | null {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
   if (u.username || u.password) return null;
   if (u.port && u.port !== '80' && u.port !== '443') return null;
-  const host = u.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    /^\d+\.\d+\.\d+\.\d+$/.test(host) ||
-    host.startsWith('[')
-  ) {
-    return null;
-  }
-  return u;
+  return new RegExp(PRIVATE_HOST_PATTERN).test(u.href) ? null : u;
 }
 
 /**
@@ -269,13 +279,13 @@ function isSafePublicUrl(raw: string): URL | null {
  * Follows at most 5 redirects manually, validating each hop, and only reads
  * HTML body bytes (capped at 256 KB) when a fallback card needs OG metadata.
  */
-async function preflight(url: string): Promise<PreflightResult | null> {
+async function preflight(url: string): Promise<PreflightResult | 'unsafe' | null> {
   try {
     let current = url;
     const deadline = AbortSignal.timeout(4_000);
     for (let hop = 0; hop <= 5; hop++) {
       const parsed = isSafePublicUrl(current);
-      if (!parsed) return null;
+      if (!parsed) return 'unsafe';
       const res = await fetch(parsed.href, {
         redirect: 'manual',
         signal: deadline,
@@ -347,6 +357,8 @@ async function captureCard(
 ): Promise<CaptureResult> {
   const res = await browser.quickAction('screenshot', {
     html,
+    gotoOptions: { timeout: DEFAULT_CAPTURE.timeoutMs, waitUntil: 'domcontentloaded' },
+    actionTimeout: CAPTURE_RESERVATION_MS,
     viewport: { width: 1280, height: 720, deviceScaleFactor: 1 },
     screenshotOptions: {
       type: 'webp',
@@ -354,19 +366,7 @@ async function captureCard(
       captureBeyondViewport: false,
     },
   });
-  const browserMs = browserMsFrom(res);
-  if (!res.ok) {
-    const detail = (await res.text().catch(() => '')).slice(0, 300);
-    throw new CaptureError(
-      `quickAction card ${res.status}: ${detail}`,
-      res.status === 429 || res.status >= 500
-    );
-  }
-  const body = new Uint8Array(await res.arrayBuffer());
-  if (body.byteLength === 0) {
-    throw new CaptureError('quickAction card returned an empty body', true);
-  }
-  return { body, browserMs, tier: 'card' };
+  return readCapture(res, 'card');
 }
 
 /** Cheapest path: browser hours only, no concurrency charge. */
@@ -397,6 +397,7 @@ async function captureQuick(
     ],
     addScriptTag: [{ content: PREPARE_SCRIPT }],
     waitForTimeout: cfg.settleMs,
+    actionTimeout: CAPTURE_RESERVATION_MS,
     screenshotOptions: {
       type: 'webp',
       quality: cfg.quality,
@@ -404,87 +405,20 @@ async function captureQuick(
     },
   });
 
-  const browserMs = browserMsFrom(res);
-
-  if (!res.ok) {
-    const detail = (await res.text().catch(() => '')).slice(0, 300);
-    // 429 is our own rate limit (1 req/10s on Free), not the target's fault.
-    throw new CaptureError(
-      `quickAction ${res.status}: ${detail}`,
-      res.status === 429 || res.status >= 500
-    );
-  }
-
-  const body = new Uint8Array(await res.arrayBuffer());
-  if (body.byteLength === 0) {
-    throw new CaptureError('quickAction returned an empty body', true);
-  }
-  return { body, browserMs, tier: 'quick' };
-}
-
-/** Full CDP. Concurrency is billed, so this is opt-in. */
-async function captureSession(
-  browser: BrowserRunBinding,
-  url: string,
-  cfg: CaptureConfig
-): Promise<CaptureResult> {
-  const startedAt = Date.now();
-  const session = await puppeteer.launch(browser);
-  try {
-    const page = await session.newPage();
-    try {
-      await page.setUserAgent(CHROME_UA);
-      await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });
-      await page.setViewport({
-        width: cfg.width,
-        height: cfg.height,
-        deviceScaleFactor: cfg.deviceScaleFactor,
-      });
-      await page.evaluateOnNewDocument(() => {
-        Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-      });
-      await page.goto(url, {
-        waitUntil: 'domcontentloaded',
-        timeout: cfg.timeoutMs,
-      });
-
-      await new Promise((r) => setTimeout(r, cfg.settleMs));
-      await page.evaluate(PREPARE_SCRIPT).catch(() => undefined);
-      await new Promise((r) => setTimeout(r, 700));
-
-      const shot = await page.screenshot({ type: 'webp', quality: cfg.quality });
-      const body =
-        typeof shot === 'string'
-          ? new TextEncoder().encode(shot)
-          : Uint8Array.from(shot as ArrayLike<number>);
-
-      if (body.byteLength === 0) {
-        throw new CaptureError('session returned an empty body', false);
-      }
-      // No X-Browser-Ms-Used on this path, so charge wall clock to the budget.
-      return { body, browserMs: Date.now() - startedAt, tier: 'session' };
-    } finally {
-      await page.close().catch(() => undefined);
-    }
-  } finally {
-    // Docs are explicit: a session left open keeps burning browser time until
-    // it idles out (60s default). Always close, even on the error path.
-    await session.close().catch(() => undefined);
-  }
+  return readCapture(res, 'quick');
 }
 
 /**
  * Capture `url`, preferring the cheap path with Azure Hermes parity:
- * free preflight -> PDF/WAF/X.com fallback card or 110% Quick Action -> session fallback.
+ * free preflight -> PDF/WAF/X.com fallback card or 110% Quick Action.
  */
 export async function capture(
   browser: BrowserRunBinding,
   url: string,
-  cfg: CaptureConfig,
-  allowSessionFallback: boolean,
-  hint?: StoryHint
+  cfg: CaptureConfig
 ): Promise<CaptureResult> {
-  const effectiveHint: StoryHint = hint ?? { url, domain: extractDomain(url) };
+  // All stories with this URL share the image, so a card must not show the title or user of one of them.
+  const effectiveHint: StoryHint = { url, domain: extractDomain(url) };
 
   // Free preflight avoids spending browser time on PDFs, Twitter walls, or WAF blocks.
   if (isPdfUrl(url)) {
@@ -499,6 +433,7 @@ export async function capture(
   }
 
   const probe = await preflight(url);
+  if (probe === 'unsafe') throw new CaptureError('blocked target', 0);
   if (probe) {
     if (isPdfContentType(probe.contentType) || isPdfUrl(probe.finalUrl)) {
       const cardData = buildFallbackCardData(effectiveHint, { kind: 'pdf' });
@@ -512,20 +447,5 @@ export async function capture(
     }
   }
 
-  try {
-    return await captureQuick(browser, url, cfg);
-  } catch (err) {
-    const quickError = err instanceof Error ? err.message : String(err);
-
-    // Never escalate a rate limit into a second, more expensive render.
-    const rateLimited = err instanceof CaptureError && quickError.includes('429');
-    if (!allowSessionFallback || rateLimited) throw err;
-
-    try {
-      return await captureSession(browser, url, cfg);
-    } catch (fallbackErr) {
-      const msg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
-      throw new CaptureError(`quick[${quickError}] session[${msg}]`, false);
-    }
-  }
+  return captureQuick(browser, url, cfg);
 }

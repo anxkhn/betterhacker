@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { chromium, errors, type BrowserContext, type Page } from 'playwright';
-import { EXTENSION_PATH, ZOOM_EXTENSION_PATH, blocksHostname, configureBlocker, loadHosts, setCaptureZoom } from './blocker.ts';
+import { EXTENSION_PATH, ZOOM_EXTENSION_PATH, blocksHostname, configureBlocker, loadHosts, setCaptureZoom, zoomWorker } from './blocker.ts';
 import {
   RENDERER_VERSION,
   buildFallbackCardData,
@@ -20,7 +20,7 @@ import {
   type DocumentState,
   type StoryHint,
 } from './fallback-card.ts';
-import { publicTarget, resolvePublic } from './public-proxy.ts';
+import { openTarget } from './public-proxy.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -36,8 +36,8 @@ export {
 };
 
 const PDF_MAX_BYTES = 15 * 1024 * 1024;
-const PDF_FETCH_TIMEOUT_MS = 12_000;
-const PDFTOPPM_TIMEOUT_MS = 10_000;
+const PDF_TIMEOUT_MS = 15_000;
+const PDF_TOOL_TIMEOUT_MS = 10_000;
 const FALLBACK_HTTP_STATUSES = new Set([403, 429, 503]);
 
 export class CaptureError extends Error {
@@ -90,9 +90,9 @@ async function documentState(page: Page): Promise<DocumentState> {
     };
     return {
       url: win.location.href,
-      title: doc.title,
-      heading: [...doc.querySelectorAll('h1')].find(visible)?.innerText ?? '',
-      text: doc.body?.innerText ?? '',
+      title: doc.title.slice(0, 1_000),
+      heading: ([...doc.querySelectorAll('h1')].find(visible)?.innerText ?? '').slice(0, 1_000),
+      text: (doc.body?.innerText ?? '').slice(0, 20_000),
       challenge: !!doc.querySelector(challengeSelector),
       password: [...doc.querySelectorAll('input[type="password"]')].some(visible),
       visual: [...doc.querySelectorAll('img, svg, canvas')].some((el: any) => {
@@ -104,101 +104,65 @@ async function documentState(page: Page): Promise<DocumentState> {
   }, CHALLENGE_SELECTOR);
 }
 
-async function fetchPdfBytes(rawUrl: string, publicOnly: boolean): Promise<Buffer> {
+async function fetchPdfBytes(rawUrl: string, publicOnly: boolean, signal: AbortSignal): Promise<Buffer> {
   let current = rawUrl;
-  const deadline = AbortSignal.timeout(PDF_FETCH_TIMEOUT_MS);
 
   for (let hop = 0; hop <= 5; hop++) {
-    const parsed = publicOnly ? publicTarget(current) : new URL(current);
-    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('unsupported PDF protocol');
-    if (publicOnly) await resolvePublic(parsed.hostname);
-
-    const res = await fetch(parsed.href, {
-      redirect: 'manual',
-      signal: deadline,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
-        Accept: 'application/pdf,*/*;q=0.8',
-      },
-    });
-
-    if (res.status >= 300 && res.status < 400) {
-      const location = res.headers.get('location');
-      if (!location || hop === 5) throw new Error('too many PDF redirects');
-      current = new URL(location, parsed).href;
-      continue;
-    }
-
-    if (!res.ok) throw new Error(`PDF HTTP ${res.status}`);
-    const contentLength = Number(res.headers.get('content-length') ?? '0');
-    if (Number.isFinite(contentLength) && contentLength > PDF_MAX_BYTES) {
-      throw new Error('PDF exceeds size limit');
-    }
-    if (!res.body) throw new Error('empty PDF body');
-
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    const reader = res.body.getReader();
+    const res = await openTarget(current, publicOnly, {
+      'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+      Accept: 'application/pdf,*/*;q=0.8',
+    }, signal);
     try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value) continue;
-        total += value.byteLength;
-        if (total > PDF_MAX_BYTES) {
-          await reader.cancel().catch(() => undefined);
-          throw new Error('PDF exceeds size limit');
-        }
-        chunks.push(value);
+      const status = res.statusCode ?? 0;
+      if (status >= 300 && status < 400) {
+        if (!res.headers.location) throw new Error('PDF redirect without a location');
+        current = new URL(res.headers.location, current).href;
+        continue;
       }
-    } finally {
-      reader.releaseLock();
-    }
+      if (status < 200 || status > 299) throw new Error(`PDF HTTP ${status}`);
 
-    const buffer = Buffer.concat(chunks, total);
-    const hasMagic = buffer.subarray(0, 1024).includes('%PDF-');
-    if (!hasMagic && !isPdfContentType(res.headers.get('content-type') ?? undefined)) {
-      throw new Error('response is not a PDF');
+      const chunks: Buffer[] = [];
+      let total = 0;
+      for await (const chunk of res) {
+        total += chunk.length;
+        if (total > PDF_MAX_BYTES) throw new Error('PDF exceeds size limit');
+        chunks.push(chunk);
+      }
+      const buffer = Buffer.concat(chunks, total);
+      if (!buffer.subarray(0, 1024).includes('%PDF-')) throw new Error('response is not a PDF');
+      return buffer;
+    } finally {
+      res.destroy();
     }
-    return buffer;
   }
 
   throw new Error('too many PDF redirects');
 }
 
-async function renderPdfPageOneWebp(pdfBytes: Buffer, quality: number): Promise<Buffer> {
+export async function renderPdfPageOneWebp(pdfBytes: Buffer, quality: number, signal: AbortSignal): Promise<Buffer> {
   const dir = await mkdtemp(join(tmpdir(), 'betterhacker-pdf-'));
+  const options = { timeout: PDF_TOOL_TIMEOUT_MS, killSignal: 'SIGKILL', signal, env: { PATH: process.env.PATH } } as const;
   try {
     const inputPath = join(dir, 'input.pdf');
     const outputPrefix = join(dir, 'page');
     const pngPath = `${outputPrefix}.png`;
     const webpPath = `${outputPrefix}.webp`;
     await writeFile(inputPath, pdfBytes);
-    try {
-      await execFileAsync(
-        'pdftoppm',
-        ['-png', '-f', '1', '-l', '1', '-singlefile', '-r', '144', inputPath, outputPrefix],
-        { timeout: PDFTOPPM_TIMEOUT_MS }
-      );
-    } catch {
-      await execFileAsync(
-        'gs',
-        ['-q', '-dSAFER', '-dBATCH', '-dNOPAUSE', '-sDEVICE=png16m', '-r144', '-dFirstPage=1', '-dLastPage=1', `-sOutputFile=${pngPath}`, inputPath],
-        { timeout: PDFTOPPM_TIMEOUT_MS }
-      );
-    }
+    // The page size comes from the file. Scale to a fixed width and cut the height, so the bitmap has a limit.
+    await execFileAsync(
+      'pdftoppm',
+      ['-png', '-f', '1', '-l', '1', '-singlefile', '-scale-to-x', '1280', '-scale-to-y', '-1',
+        '-x', '0', '-y', '0', '-W', '1280', '-H', '2000', inputPath, outputPrefix],
+      options
+    );
     try {
       await execFileAsync(
         'ffmpeg',
-        ['-y', '-loglevel', 'error', '-i', pngPath, '-vf', "scale='min(1280,iw)':-1", '-c:v', 'libwebp', '-quality', String(quality), webpPath],
-        { timeout: PDFTOPPM_TIMEOUT_MS }
+        ['-y', '-loglevel', 'error', '-i', pngPath, '-c:v', 'libwebp', '-quality', String(quality), webpPath],
+        options
       );
     } catch {
-      await execFileAsync(
-        'cwebp',
-        ['-quiet', '-q', String(quality), '-resize', '1280', '0', pngPath, '-o', webpPath],
-        { timeout: PDFTOPPM_TIMEOUT_MS }
-      );
+      await execFileAsync('cwebp', ['-quiet', '-q', String(quality), pngPath, '-o', webpPath], options);
     }
     const webp = await readFile(webpPath);
     if (webp.byteLength === 0) throw new Error('empty PDF webp output');
@@ -206,6 +170,12 @@ async function renderPdfPageOneWebp(pdfBytes: Buffer, quality: number): Promise<
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => undefined);
   }
+}
+
+/** One time limit for the download and both tools. */
+async function renderPdfUrl(url: string, publicOnly: boolean, quality: number): Promise<Buffer> {
+  const signal = AbortSignal.timeout(PDF_TIMEOUT_MS);
+  return renderPdfPageOneWebp(await fetchPdfBytes(url, publicOnly, signal), quality, signal);
 }
 
 const KNOWN_CMP_SELECTOR = [
@@ -499,12 +469,14 @@ export class Renderer {
   async #renderPdf(context: BrowserContext, url: string, hint?: StoryHint): Promise<Buffer> {
     const pdfHint: StoryHint = hint ?? { url };
     try {
-      const pdfBytes = await fetchPdfBytes(url, Boolean(this.#cfg.publicOnly));
-      return await renderPdfPageOneWebp(pdfBytes, this.#cfg.quality);
+      return await renderPdfUrl(url, Boolean(this.#cfg.publicOnly), this.#cfg.quality);
     } catch {
-      const cardData = buildFallbackCardData(pdfHint, { kind: 'pdf' });
-      return await this.#captureHtml(context, renderFallbackCardHtml(cardData));
+      return await this.#capturePdfCard(context, pdfHint);
     }
+  }
+
+  async #capturePdfCard(context: BrowserContext, hint: StoryHint): Promise<Buffer> {
+    return await this.#captureHtml(context, renderFallbackCardHtml(buildFallbackCardData(hint, { kind: 'pdf' })));
   }
 
   async #renderFallback(context: BrowserContext, url: string, hint: StoryHint, pageHtml?: string): Promise<Buffer> {
@@ -524,12 +496,14 @@ export class Renderer {
     while (this.#active >= maxConcurrent && !this.#closed) {
       await new Promise<void>((resolve) => this.#waiting.push(resolve));
     }
-    if (this.#closed) throw new CaptureError('capture_failed', 'Renderer closed');
+    if (this.#closed) throw new CaptureError('renderer_failed', 'Renderer closed');
     this.#active++;
     let profile: string | undefined;
     let context: BrowserContext | null = null;
     let deadline: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
+    // No page content has run before this is true, so an earlier error is our own problem.
+    let ready = false;
     const trackedHosts = new Set<string>();
     try {
       try {
@@ -540,8 +514,7 @@ export class Renderer {
       const directPdf = isPdfUrl(url);
       if (directPdf) {
         try {
-          const pdfBytes = await fetchPdfBytes(url, Boolean(this.#cfg.publicOnly));
-          return await renderPdfPageOneWebp(pdfBytes, this.#cfg.quality);
+          return await renderPdfUrl(url, Boolean(this.#cfg.publicOnly), this.#cfg.quality);
         } catch {
           // Fall back to Chromium card only if direct PDF rendering fails.
         }
@@ -558,7 +531,7 @@ export class Renderer {
         }
         hasUbol = await access(join(EXTENSION_PATH, 'manifest.json')).then(() => true, () => false);
         if (!hasUbol && requireBlocker) {
-          throw new CaptureError('capture_failed', `uBOL extension missing at ${EXTENSION_PATH}`);
+          throw new CaptureError('renderer_failed', `uBOL extension missing at ${EXTENSION_PATH}`);
         }
       }
       const extensions = hasUbol ? `${EXTENSION_PATH},${ZOOM_EXTENSION_PATH}` : ZOOM_EXTENSION_PATH;
@@ -568,6 +541,7 @@ export class Renderer {
         executablePath: this.#cfg.executablePath,
         proxy: this.#cfg.proxy,
         timeout: 10_000,
+        chromiumSandbox: process.env.BETTERHACKER_CHROMIUM_SANDBOX !== '0',
         args: [
           `--disable-extensions-except=${extensions}`,
           `--load-extension=${extensions}`,
@@ -581,7 +555,6 @@ export class Renderer {
         extraHTTPHeaders: { 'Accept-Language': 'en-US,en;q=0.9' },
         viewport: { width: this.#cfg.width, height: this.#cfg.height },
         deviceScaleFactor: 1,
-        ignoreHTTPSErrors: true,
         reducedMotion: 'reduce',
         serviceWorkers: 'block',
       });
@@ -589,7 +562,7 @@ export class Renderer {
         Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
       });
       this.#contexts.add(context);
-      if (this.#closed) throw new CaptureError('capture_failed', 'Renderer closed');
+      if (this.#closed) throw new CaptureError('renderer_failed', 'Renderer closed');
       if (hasUbol) {
         deadline = setTimeout(() => {
           timedOut = true;
@@ -598,6 +571,8 @@ export class Renderer {
         await configureBlocker(context);
         clearTimeout(deadline);
       }
+      if (!directPdf) await zoomWorker(context);
+      ready = true;
       if (this.#cfg.captureTimeoutMs) {
         deadline = setTimeout(() => {
           timedOut = true;
@@ -630,7 +605,7 @@ export class Renderer {
       });
 
       if (directPdf) {
-        return await this.#renderPdf(context, url, hint);
+        return await this.#capturePdfCard(context, hint ?? { url });
       }
 
       const page = await context.newPage();
@@ -650,7 +625,8 @@ export class Renderer {
           (code === 'http_error' && httpStatus !== undefined && FALLBACK_HTTP_STATUSES.has(httpStatus))
         );
         if (canFallback && hint) {
-          const html = await page.content().catch(() => '');
+          const html = await page.evaluate(() => [...(globalThis as any).document.querySelectorAll('meta')].slice(0, 200)
+            .map((meta: any) => meta.outerHTML.slice(0, 4_096)).join('')).catch(() => '');
           return await this.#renderFallback(context!, url, hint, html);
         }
         throw new CaptureError(code, message, httpStatus);
@@ -720,6 +696,7 @@ export class Renderer {
 
       return await this.#capturePage(context, page);
     } catch (error) {
+      if (!ready) throw new CaptureError('renderer_failed', String(error));
       if (timedOut) throw new CaptureError('timeout', 'Capture deadline exceeded');
       throw error;
     } finally {

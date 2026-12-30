@@ -51,10 +51,16 @@ const snapshot = process.env.SKIP_FEED_REFRESH === '1'
 let cache: Record<string, Capture> = {};
 try { cache = JSON.parse(await readFile(cachePath, 'utf8')); }
 catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-let failedDomains: Record<string, FailedDomainRecord> = {};
-try { failedDomains = JSON.parse(await readFile(failedDomainsPath, 'utf8')); }
+// Host names are keys here, and `constructor` is a valid host name. A null prototype has no inherited keys.
+const failedDomains: Record<string, FailedDomainRecord> = Object.create(null);
+try {
+  // The status server reads at most 2 MB of this file.
+  Object.assign(failedDomains, Object.fromEntries(Object.entries<FailedDomainRecord>(JSON.parse(await readFile(failedDomainsPath, 'utf8')))
+    .sort(([, a], [, b]) => b.last_seen.localeCompare(a.last_seen)).slice(0, 1_000)));
+}
 catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn(`failed-domains.json read failed: ${error}`); }
 let failedDomainsDirty = false;
+if ((await stat(failedLogPath).catch(() => undefined))?.size! > 5_000_000) await rename(failedLogPath, `${failedLogPath}.1`);
 await mkdir(shots, { recursive: true });
 const atomicWrite = async (path: string, contents: string | Buffer) => {
   const temporary = `${path}.${process.pid}.tmp`;
@@ -72,10 +78,13 @@ for (const feed of Object.values(snapshot.feeds ?? {})) {
   }
 }
 let pruned = false;
-for (const [id, entry] of Object.entries(cache)) {
+// The status server reads at most 4 MB of the cache, so keep only the newest entries.
+const lastAttempt = (entry: Capture) => Date.parse(entry?.attempted_at ?? '') || 0;
+const byAge = Object.entries(cache).sort(([, a], [, b]) => lastAttempt(b) - lastAttempt(a));
+for (const [index, [id, entry]] of byAge.entries()) {
   if (currentIds.has(id)) continue;
   const lastTouch = Math.max(Date.parse(entry?.captured_at ?? '') || 0, Date.parse(entry?.attempted_at ?? '') || 0);
-  if (now - lastTouch > PRUNE_AGE_MS) {
+  if (now - lastTouch > PRUNE_AGE_MS || index >= 4_000) {
     delete cache[id];
     await unlink(join(shots, `${id}.webp`)).catch(() => undefined);
     pruned = true;
@@ -106,7 +115,7 @@ for (let rankIndex = 0; rankIndex < maxFeedLength; rankIndex++) {
   for (const list of sortedFeeds) {
     if (rankIndex >= list.length) continue;
     const story = list[rankIndex];
-    if (!Number.isSafeInteger(story.id) || story.id <= 0 || !story.url || seen.has(story.id)) continue;
+    if (!Number.isSafeInteger(story.id) || story.id <= 0 || !story.url || story.url.length > 2_048 || seen.has(story.id)) continue;
     seen.add(story.id);
     interleaved.push(story);
   }
@@ -210,6 +219,15 @@ try {
       const url = story.url!;
       const previous = cache[story.id]?.url === url ? cache[story.id] : undefined;
       const attempted_at = new Date().toISOString();
+      const failures = (previous?.failures ?? 0) + 1;
+      const failed = (error: unknown): Capture => ({ url, captured_at: previous?.captured_at, attempted_at, status: 'failed', failures,
+        retry_at: new Date(Date.now() + Math.min(86_400_000, 300_000 * 2 ** Math.min(failures - 1, 9))).toISOString(),
+        renderer_version: previous?.renderer_version, code: classifyCaptureFailure(error), error: String(error).slice(0, 300) });
+      // The old image belongs to another URL.
+      if (cache[story.id] && !previous) await unlink(join(shots, `${story.id}.webp`)).catch(() => undefined);
+      // Record the attempt first, so a page that ends this process also gets a retry delay.
+      cache[story.id] = failed('capture did not finish');
+      await publish();
       let entry: Capture;
       try {
         publicTarget(url);
@@ -230,11 +248,7 @@ try {
         console.log(`captured ${story.id} ${url}`);
       } catch (error) {
         if (stopping) break;
-        const failures = (previous?.failures ?? 0) + 1;
-        entry = { url, captured_at: previous?.captured_at, attempted_at, status: 'failed', failures,
-          retry_at: new Date(Date.now() + Math.min(86_400_000, 300_000 * 2 ** Math.min(failures - 1, 9))).toISOString(),
-          renderer_version: previous?.renderer_version, code: classifyCaptureFailure(error),
-          error: String(error).slice(0, 300) };
+        entry = failed(error);
         failedCount++;
         recordFailedSite(story, url, entry);
         console.log(`failed ${story.id} ${entry.error}`);

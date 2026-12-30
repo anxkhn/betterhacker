@@ -50,6 +50,7 @@ interface StoryListProps {
   totalAvailable?: number;
   preloading?: boolean;
   disableReadFilter?: boolean;
+  maskAnalytics?: boolean;
 }
 
 const BATCH_SIZE = 30;
@@ -166,6 +167,7 @@ export default function StoryList({
   totalAvailable,
   preloading = false,
   disableReadFilter = false,
+  maskAnalytics = false,
 }: StoryListProps) {
   const bookmarks = useBookmarks();
   const bookmarkedIds = useMemo(
@@ -725,10 +727,13 @@ export default function StoryList({
     onOpenPreview: handleOpenLightboxFromKeyboard,
     disabled: activeLightbox !== null,
   });
+  const clarityAttrs = maskAnalytics
+    ? { 'data-clarity-mask': 'true' }
+    : { 'data-clarity-unmask': 'true' };
 
   return (
     <>
-      <div className={styles.controlBar} data-clarity-unmask="true">
+      <div className={styles.controlBar} {...clarityAttrs}>
         <div
           className={styles.sortGroup}
           role="group"
@@ -848,7 +853,7 @@ export default function StoryList({
           className={styles.list}
           data-density={settings.density}
           data-dim-visited={String(settings.dimVisited)}
-          data-clarity-unmask="true"
+          {...clarityAttrs}
         >
           {visibleEntries.map(({ item, rank, filtered }, idx) => (
             <NewsItem

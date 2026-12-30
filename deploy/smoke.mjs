@@ -111,6 +111,8 @@ try {
       status.preview_coverage.total_top
     );
     assert.equal(typeof status.preview_coverage.top_30_captured, 'number');
+    assert.ok(status.missing_previews.every(item => !('error' in item)));
+    assert.ok(status.top_failed_domains.every(item => !('last_error' in item) && !('sample_urls' in item)));
     assert.ok(status.preview_coverage.by_error_code && typeof status.preview_coverage.by_error_code === 'object');
     assert.ok(status.feeds_coverage && typeof status.feeds_coverage === 'object');
     assert.equal(status.feeds_coverage.top.total, snapshot.feeds.top.length);

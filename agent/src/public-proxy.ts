@@ -1,6 +1,8 @@
 import { lookup } from 'node:dns/promises';
-import { createServer, request, type IncomingHttpHeaders } from 'node:http';
-import { connect, isIP, type Socket } from 'node:net';
+import { createServer, request, type IncomingHttpHeaders, type IncomingMessage } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { BlockList, connect, isIP, type Socket } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import { blocksHostname, loadHosts } from './blocker.ts';
 
 export function isPublicAddress(address: string): boolean {
@@ -9,6 +11,7 @@ export function isPublicAddress(address: string): boolean {
     return !(a === 0 || a === 10 || a === 127 || a >= 224 ||
       (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
       (a === 172 && b >= 16 && b <= 31) ||
+      address === '168.63.129.16' || // Azure platform endpoint, public only by its number
       (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) ||
       (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
       (a === 203 && b === 0 && c === 113));
@@ -31,12 +34,36 @@ export function publicTarget(raw: string): URL {
   return url;
 }
 
+/** The host and its direct neighbours can have public addresses too. */
+function isOwnNetwork(address: string): boolean {
+  const own = new BlockList();
+  for (const { address: net, cidr, family } of Object.values(networkInterfaces()).flatMap((list) => list ?? [])) {
+    if (cidr) own.addSubnet(net, Number(cidr.split('/')[1]), family === 'IPv4' ? 'ipv4' : 'ipv6');
+  }
+  return own.check(address, isIP(address) === 4 ? 'ipv4' : 'ipv6');
+}
+
 type Resolver = (host: string) => Promise<{ address: string; family: number }[]>;
 export async function resolvePublic(host: string, resolve: Resolver = (name) => lookup(name, { all: true })) {
   host = host.replace(/^\[|\]$/g, '');
   const addresses = isIP(host) ? [{ address: host, family: isIP(host) }] : await resolve(host);
-  if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) throw new Error('blocked address');
+  if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address) || isOwnNetwork(address))) throw new Error('blocked address');
   return addresses.find(({ family }) => family === 4) ?? addresses[0];
+}
+
+/** GET without redirects. With publicOnly it connects only to the address that was checked. */
+export async function openTarget(raw: string, publicOnly: boolean, headers: Record<string, string>, signal: AbortSignal): Promise<IncomingMessage> {
+  const url = publicOnly ? publicTarget(raw) : new URL(raw);
+  const pinned = publicOnly ? await resolvePublic(url.hostname) : undefined;
+  return new Promise((resolve, reject) => {
+    const req = (url.protocol === 'https:' ? httpsRequest : request)(url, {
+      agent: false, headers, signal,
+      ...(pinned && { lookup: (_host, options, callback) => options.all
+        ? callback(null, [pinned]) : callback(null, pinned.address, pinned.family) }),
+    }, resolve);
+    req.on('error', reject);
+    req.end();
+  });
 }
 
 const HOP_HEADERS = ['connection', 'proxy-connection', 'proxy-authorization', 'keep-alive', 'transfer-encoding', 'upgrade', 'te', 'trailer'];
@@ -68,9 +95,15 @@ export async function startPublicProxy(options?: {
         method: incoming.method, path: url.pathname + url.search, headers, agent: false }, (response) => {
         const headers = { ...response.headers };
         for (const key of HOP_HEADERS) delete headers[key];
-        outgoing.writeHead(response.statusCode ?? 502, headers);
-        response.pipe(outgoing);
         response.on('error', () => outgoing.destroy());
+        try {
+          // Throws on a status below 100, which a hostile server can send.
+          outgoing.writeHead(response.statusCode ?? 502, headers);
+          response.pipe(outgoing);
+        } catch {
+          response.destroy();
+          outgoing.destroy();
+        }
       });
       upstream.on('socket', track);
       upstream.on('error', () => { if (!outgoing.headersSent) outgoing.writeHead(502); outgoing.end(); });
@@ -109,7 +142,8 @@ export async function startPublicProxy(options?: {
   server.on('clientError', (_error, socket) => socket.destroy());
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
+    // A fixed port lets the firewall close the rest of loopback to the service user.
+    server.listen(Number(process.env.BETTERHACKER_PROXY_PORT ?? 0), '127.0.0.1', resolve);
   });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('proxy did not bind');

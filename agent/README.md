@@ -29,7 +29,7 @@ Neither is sufficient alone. Together they cover everything at $0.
 cd agent
 npm ci
 bash scripts/install-blocker.sh
-cp .env.example .env
+install -m 600 .env.example .env
 printf '\nPLAYWRIGHT_BROWSERS_PATH="%s/.runtime/browsers"\n' "$PWD" >> .env
 node --env-file=.env scripts/ensure-browser.mjs
 # Set WORKER_URL and AGENT_TOKEN.
@@ -37,12 +37,21 @@ node --env-file=.env scripts/ensure-browser.mjs
 #   cd ../backend && npx wrangler secret put AGENT_TOKEN
 ```
 
-For the systemd unit, set the working directory and browser path to the actual
-checkout, and use the same Node executable for `ExecStartPre` and `ExecStart`.
-Keep `PLAYWRIGHT_BROWSERS_PATH` out of the systemd environment files so they
-do not override the unit's writable browser directory.
-The service checks Chromium before leasing work. If the binary disappears,
-systemd restarts the agent and reinstalls the browser. Keep `.runtime` writable.
+## Run it on a Linux server (systemd)
+
+```bash
+sudo bash deploy/install-worker-agent.sh
+sudoedit /etc/betterhacker/worker-agent.env   # WORKER_URL and AGENT_TOKEN
+sudo systemctl restart betterhacker-worker-agent
+```
+
+The script installs a system unit with its own user. Root owns the code, the
+browser and the token file. Firewall rules let the user reach only DNS and
+public addresses on ports 80 and 443. Run the script again to update.
+
+Chromium uses its own sandbox. If the log shows `No usable sandbox`, the host
+blocks user namespaces: load `deploy/betterhacker-chromium.apparmor`, or set
+`BETTERHACKER_CHROMIUM_SANDBOX=0` and rely on the limits of the unit only.
 
 ## Run
 
@@ -67,12 +76,12 @@ fail  0f1e2d3c4b5a69788796  8123ms  https://dead.example  net::ERR_NAME_NOT_RESO
 
 ```bash
 cp com.betterhacker.agent.plist ~/Library/LaunchAgents/
-# edit the copied file: set the absolute paths and your node binary
+# edit the copied file: set the absolute paths, your home directory and your node binary
 launchctl load ~/Library/LaunchAgents/com.betterhacker.agent.plist
 
 # check it
 launchctl list | grep betterhacker
-tail -f /tmp/betterhacker-agent.log
+tail -f ~/Library/Logs/betterhacker-agent.log
 
 # stop
 launchctl unload ~/Library/LaunchAgents/com.betterhacker.agent.plist
@@ -90,6 +99,7 @@ drains whatever the backstop did not get to.
 | `AGENT_TOKEN` | required | Must match the Worker's `AGENT_TOKEN` secret |
 | `AGENT_ID` | `hostname-pid` | Identifies the lease holder in D1 |
 | `PLAYWRIGHT_BROWSERS_PATH` | Playwright cache | Private Chromium directory shared by setup, manual runs and launchd |
+| `BETTERHACKER_CHROMIUM_SANDBOX` | `1` | `0` starts Chromium without its own sandbox |
 | `CONCURRENCY` | `4` | Jobs leased and rendered in parallel |
 | `BUSY_POLL_MS` | `500` | Delay after a batch with work |
 | `IDLE_POLL_MS` | `60000` | Delay after an empty poll |
@@ -105,13 +115,13 @@ down without improving throughput.
 No R2 storage keys ever live on this machine.
 
 **Leases, not locks.** A claimed job carries a 120s lease. If the lid closes
-mid-render the lease expires and the Worker returns the job to the pool on the
-next tick. Nothing is lost and nothing is double-charged.
+mid-render the lease expires and the Worker counts one attempt and tries the job
+again later. Thus a page that stops the agent cannot do so without end.
 
 **Upload failures are not job failures.** If the Worker is unreachable the agent
 does not report the job as failed, because that would consume one of that URL's
-limited attempts for something that was not the URL's fault. The lease simply
-expires and the job is retried.
+limited attempts for something that was not the URL's fault. The lease expires and
+the job is retried. A 400 or 413 reply does count, because the image is at fault.
 
 **Chrome is released when idle.** This is expected to run on a laptop; an idle
 Chrome process is a real battery draw. Relaunch costs about a second.

@@ -584,7 +584,7 @@ export default function SettingsView() {
             </button>
           </form>
           {filters.mutedDomains.length > 0 && (
-            <div className={styles.chipList}>
+            <div className={styles.chipList} data-clarity-mask="true">
               {filters.mutedDomains.map((domain) => (
                 <button
                   key={domain}
@@ -632,7 +632,7 @@ export default function SettingsView() {
             </button>
           </form>
           {filters.mutedKeywords.length > 0 && (
-            <div className={styles.chipList}>
+            <div className={styles.chipList} data-clarity-mask="true">
               {filters.mutedKeywords.map((kw) => (
                 <button
                   key={kw}

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import type { BrowserContext, Page } from 'playwright';
 
-export const EXTENSION_PATH = fileURLToPath(new URL('../.runtime/ubol/', import.meta.url));
+export const EXTENSION_PATH = process.env.BETTERHACKER_UBOL_DIR ?? fileURLToPath(new URL('../.runtime/ubol/', import.meta.url));
 export const HOSTS_PATH = fileURLToPath(new URL('../.runtime/1hosts-xtra.txt', import.meta.url));
 export const ZOOM_EXTENSION_PATH = fileURLToPath(new URL('../zoom-extension/', import.meta.url));
 
@@ -92,9 +92,13 @@ export async function configureBlocker(context: BrowserContext) {
   }
 }
 
-export async function setCaptureZoom(context: BrowserContext, page: Page): Promise<void> {
-  const worker = context.serviceWorkers().find((worker) => worker.url().endsWith('/background.js') && !worker.url().endsWith('/js/background.js')) ??
+export async function zoomWorker(context: BrowserContext) {
+  return context.serviceWorkers().find((worker) => worker.url().endsWith('/background.js') && !worker.url().endsWith('/js/background.js')) ??
     await context.waitForEvent('serviceworker', { timeout: 5_000, predicate: (worker) => worker.url().endsWith('/background.js') && !worker.url().endsWith('/js/background.js') });
+}
+
+export async function setCaptureZoom(context: BrowserContext, page: Page): Promise<void> {
+  const worker = await zoomWorker(context);
   await worker.evaluate(async (url) => {
     const chrome = (globalThis as any).chrome;
     const tabs = await chrome.tabs.query({});

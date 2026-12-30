@@ -50,7 +50,7 @@ function normalizeSavedStory(raw: Record<string, unknown>): SavedStory {
   const safeUrl = sanitizeExternalUrl(typeof raw.url === 'string' ? raw.url : null);
   const derivedDomain = safeUrl ? extractDomain(safeUrl) : null;
   const rawDomain =
-    typeof raw.domain === 'string' && raw.domain.trim().length > 0
+    typeof raw.domain === 'string' && /^[a-z0-9.-]{1,253}$/i.test(raw.domain.trim())
       ? raw.domain.trim()
       : undefined;
   const time =
@@ -64,7 +64,7 @@ function normalizeSavedStory(raw: Record<string, unknown>): SavedStory {
     url: safeUrl ?? undefined,
     domain: derivedDomain ?? rawDomain,
     points: typeof raw.points === 'number' && Number.isFinite(raw.points) ? raw.points : 0,
-    user: typeof raw.user === 'string' && raw.user.trim() ? raw.user.trim() : 'unknown',
+    user: typeof raw.user === 'string' && /^[\w-]{1,32}$/.test(raw.user.trim()) ? raw.user.trim() : 'unknown',
     time,
     time_ago: timeAgo(time),
     comments_count:

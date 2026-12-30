@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { CaptureError, DEFAULT_RENDER, Renderer, classifyDocument, prepareCapture } from './render.ts';
+import { CaptureError, DEFAULT_RENDER, Renderer, classifyDocument, prepareCapture, renderPdfPageOneWebp } from './render.ts';
 
 test('classifier keeps articles about CAPTCHA and ordinary sign-in navigation', () => {
   const state = { title: 'CAPTCHA research', heading: 'CAPTCHA is broken', text: 'An article about CAPTCHA and cookies. '.repeat(10),
@@ -13,6 +13,16 @@ test('classifier keeps articles about CAPTCHA and ordinary sign-in navigation', 
   assert.equal(classifyDocument({ ...state, title: 'GitHub repository', text: 'Sign in\nRepository documentation. '.repeat(10) }), undefined);
   assert.equal(classifyDocument({ ...state, title: 'Just a moment...', text: 'Checking your browser' }), 'bot_wall');
   assert.equal(classifyDocument({ ...state, title: 'Sign in', heading: 'Sign in', password: true }), 'auth_required');
+});
+
+test('PDF pages of any size give a small image', async () => {
+  const webpSize = (webp: Buffer) => [webp.readUInt16LE(26) & 0x3fff, webp.readUInt16LE(28) & 0x3fff];
+  for (const [box, size] of [['612 792', [1280, 1657]], ['14400 14400', [1280, 1280]], ['10 14400', [1280, 2000]]] as const) {
+    const pdf = `%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n` +
+      `3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${box}]>>endobj\ntrailer<</Root 1 0 R>>\n`;
+    const webp = await renderPdfPageOneWebp(Buffer.from(pdf), 80, AbortSignal.timeout(60_000));
+    assert.deepEqual(webpSize(webp), size, box);
+  }
 });
 
 test('real local captures preserve articles, settle fonts and images, reject walls and bound navigation', async (t) => {

@@ -6,10 +6,9 @@ import {
   type FrontendStory,
   type HNFeedType,
 } from './hn-api';
-import { captureUrl, normalizeUrl, r2KeyFor, r2ObjectKey, urlKey } from './url-key';
-import { DEFAULT_CAPTURE, capture, type BrowserRunBinding } from './screenshot';
+import { captureUrl, clientNetwork, normalizeUrl, r2KeyFor, r2ObjectKey, urlKey } from './url-key';
+import { CAPTURE_RESERVATION_MS, CaptureError, DEFAULT_CAPTURE, capture, type BrowserRunBinding } from './screenshot';
 import {
-  addBudget,
   claimJobs,
   countAgentShotsSince,
   enqueue,
@@ -29,6 +28,9 @@ import {
   queueStats,
   reclaimExpiredLeases,
   recordRumBatch,
+  releaseJob,
+  reserveBudget,
+  settleBudget,
   staleJobs,
   touchAgent,
   utcDay,
@@ -37,7 +39,6 @@ import {
   type RumViewport,
   type StoryRow,
 } from './store';
-import type { StoryHint } from '../../agent/src/fallback-card';
 
 export interface RateLimitBinding {
   limit(options: { key: string }): Promise<{ success: boolean }>;
@@ -154,7 +155,7 @@ const ALLOWED_ORIGINS = new Set([
 ]);
 
 async function clientKey(request: Request, scope: string): Promise<string> {
-  const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
+  const ip = clientNetwork(request.headers.get('cf-connecting-ip') ?? 'unknown');
   const digest = await crypto.subtle.digest(
     'SHA-256',
     new TextEncoder().encode(`${scope}:${ip}`)
@@ -208,23 +209,6 @@ function corsHeaders(request: Request): Record<string, string> {
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
-}
-
-function storyHintFromJob(url: string, storyPayload?: string | null): StoryHint | undefined {
-  if (!storyPayload) return undefined;
-  try {
-    const parsed = JSON.parse(storyPayload) as Partial<FrontendStory>;
-    return {
-      url,
-      domain: parsed.domain,
-      title: parsed.title,
-      points: parsed.points,
-      user: parsed.user,
-      comments: parsed.comments_count,
-    };
-  } catch {
-    return undefined;
-  }
 }
 
 function isWebP(buf: ArrayBuffer): boolean {
@@ -293,7 +277,7 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
     agentAgeSec: null,
   };
 
-  if (!frontOnly) report.reclaimed = await reclaimExpiredLeases(env.DB);
+  if (!frontOnly) report.reclaimed = await reclaimExpiredLeases(env.DB, cfg.maxAttempts);
 
   const [topIds, secondaryIds, previous] = await Promise.all([
     getFeedStoryIds('top', cfg.storyDepth),
@@ -414,13 +398,11 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
   let remaining = cfg.dailyBrowserMs - spent.browserMs;
 
   let spentThisRun = 0;
-  let capturedThisRun = 0;
-
-  if (remaining > DEFAULT_CAPTURE.timeoutMs) {
+  if (remaining >= CAPTURE_RESERVATION_MS) {
     const stale = await staleJobs(env.DB, waitSec, cfg.backstopPerRun);
     let attempted = 0;
     for (const job of stale) {
-      if (remaining <= DEFAULT_CAPTURE.timeoutMs) break;
+      if (remaining < CAPTURE_RESERVATION_MS) break;
 
       const now = nowSec();
       const claimed = await env.DB.prepare(
@@ -437,40 +419,45 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
       if (attempted > 0) await sleep(cfg.paceMs);
       attempted++;
 
-      const lastChance = job.attempts >= cfg.maxAttempts - 1;
+      if (!await reserveBudget(env.DB, day, CAPTURE_RESERVATION_MS, cfg.dailyBrowserMs)) {
+        await releaseJob(env.DB, job.urlKey);
+        break;
+      }
+      let billed = CAPTURE_RESERVATION_MS;
+      let captured = false;
       try {
-        const hint = storyHintFromJob(job.url, job.storyPayload);
-        const result = await capture(env.BROWSER, job.url, DEFAULT_CAPTURE, lastChance, hint);
+        const result = await capture(env.BROWSER, job.url, DEFAULT_CAPTURE);
+        billed = result.browserMs;
         await env.SCREENSHOTS.put(r2ObjectKey(r2KeyFor(job.urlKey)), result.body, {
           httpMetadata: SHOT_HTTP_METADATA,
         });
         await markOk(env.DB, job.urlKey, result.body.byteLength, 'backstop', job.url);
-        remaining -= result.browserMs;
-        spentThisRun += result.browserMs;
-        capturedThisRun++;
+        captured = true;
         report.backstopped++;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        // Never overwrite a job an agent already completed while we were rendering.
-        const current = await env.DB.prepare(`SELECT status FROM shots WHERE url_key = ?`)
-          .bind(job.urlKey)
-          .first<{ status: string }>();
-        if (current?.status !== 'ok') {
-          const status = await markFailed(env.DB, job.urlKey, message, cfg.maxAttempts);
-          if (status === 'dead') report.tombstoned++;
+        if (err instanceof CaptureError) {
+          billed = err.browserMs;
+          if (err.throttled) {
+            await env.DB.prepare(`UPDATE shots SET status = 'retry', next_retry_at = ?,
+              claimed_by = NULL, lease_until = 0 WHERE url_key = ? AND claimed_by = 'backstop'`)
+              .bind(nowSec() + 60, job.urlKey).run();
+            break;
+          }
         }
-        // Charge an estimate so failures cannot silently overrun the budget.
-        remaining -= DEFAULT_CAPTURE.timeoutMs;
-        spentThisRun += DEFAULT_CAPTURE.timeoutMs;
+        // Leaves a job alone that an agent completed while we were rendering.
+        const status = await markFailed(env.DB, job.urlKey, message, cfg.maxAttempts);
+        if (status === 'dead') report.tombstoned++;
         report.failed++;
         console.error(`backstop failed ${job.url}: ${message}`);
+      } finally {
+        await settleBudget(env.DB, day, billed - CAPTURE_RESERVATION_MS, captured);
+        remaining -= billed;
+        spentThisRun += billed;
       }
     }
   }
 
-  if (spentThisRun > 0) {
-    await addBudget(env.DB, day, spentThisRun, capturedThisRun, 0);
-  }
   report.browserMsUsed = spentThisRun;
   report.browserMsRemaining = Math.max(0, remaining);
 
@@ -863,7 +850,7 @@ export default {
               );
             }
             const key = await urlKey(normalized);
-            await enqueuePriority(env.DB, key, captureUrl(rawUrl)!);
+            await enqueuePriority(env.DB, key);
             return new Response(null, { status: 202, headers: { ...cors, ...SEC_HEADERS } });
           } catch {
             return Response.json(
@@ -962,9 +949,13 @@ export default {
         if (path === '/jobs/fail' && request.method === 'POST') {
           const text = await readCapped(request, 8192);
           if (text === null) return new Response('payload too large', { status: 413, headers: SEC_HEADERS });
-          const body = (text ? JSON.parse(text) : {}) as { key?: unknown; error?: unknown };
+          const body = (text ? JSON.parse(text) : {}) as { key?: unknown; error?: unknown; infra?: unknown };
           if (typeof body.key !== 'string' || !URL_KEY_RE.test(body.key)) {
             return new Response('invalid key', { status: 400, headers: SEC_HEADERS });
+          }
+          if (body.infra === true) {
+            await releaseJob(env.DB, body.key);
+            return Response.json({ ok: true, status: 'pending' }, { headers: SEC_HEADERS });
           }
           const errMsg = typeof body.error === 'string' && body.error ? body.error : 'agent reported failure';
           const cfg = tuning(env);
