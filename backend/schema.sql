@@ -17,19 +17,19 @@
 -- same article share a row, so the page is only ever rendered once.
 CREATE TABLE IF NOT EXISTS shots (
   url_key       TEXT PRIMARY KEY,          -- sha256(normalized url), 20 hex chars
-  url           TEXT NOT NULL,             -- normalized url
+  url           TEXT NOT NULL,             -- submitted host and path
   status        TEXT NOT NULL,             -- 'pending' | 'claimed' | 'ok' | 'retry' | 'dead'
   attempts      INTEGER NOT NULL DEFAULT 0,
   last_error    TEXT,
   enqueued_at   INTEGER NOT NULL DEFAULT 0,-- unix seconds, first time we wanted it
-  priority      INTEGER NOT NULL DEFAULT 0,-- Top 30, 200, 500, then other feeds
+  priority      INTEGER NOT NULL DEFAULT 0, -- Top 30, 200, 500, then other feeds
   next_retry_at INTEGER NOT NULL DEFAULT 0,-- unix seconds; 0 = eligible now
   lease_until   INTEGER NOT NULL DEFAULT 0,-- unix seconds; >now means claimed
   claimed_by    TEXT,                      -- agent id holding the lease
   captured_at   INTEGER,
   bytes         INTEGER,
   source        TEXT                       -- 'agent' | 'backstop'
-);
+) WITHOUT ROWID;
 
 -- Partial indexes keep D1 rows_written low: completed ('ok') and tombstoned
 -- ('dead') rows stay out of the queue and lease indexes entirely.
@@ -76,20 +76,6 @@ CREATE TABLE IF NOT EXISTS agents (
   last_seen INTEGER NOT NULL,
   claimed   INTEGER NOT NULL DEFAULT 0
 );
-
--- Privacy-respecting view counters (no IPs, no user agents, no cookies).
-CREATE TABLE IF NOT EXISTS views_daily (
-  day   TEXT NOT NULL,                     -- YYYY-MM-DD (UTC)
-  path  TEXT NOT NULL,                     -- allowlisted route ('/', '/new', etc.)
-  views INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (day, path)
-) WITHOUT ROWID;
-
-CREATE TABLE IF NOT EXISTS views_total (
-  id    INTEGER PRIMARY KEY CHECK (id = 1),
-  views INTEGER NOT NULL DEFAULT 0
-);
-INSERT OR IGNORE INTO views_total (id, views) VALUES (1, 0);
 
 -- Daily aggregated Real User Monitoring (RUM) histograms for hover & image smoothness.
 -- At most 9 rows per UTC day (3 viewports x 3 sources); zero PII, zero cookies.

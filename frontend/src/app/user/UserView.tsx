@@ -51,7 +51,7 @@ export default function UserView() {
   const [items, setItems] = useState<HNSubmission[]>([]);
   const [loadingItems, setLoadingItems] = useState(false);
   const [itemsError, setItemsError] = useState<string | null>(null);
-  const [offset, setOffset] = useState(0);
+  const [pendingIds, setPendingIds] = useState<number[]>([]);
   const [algoliaPage, setAlgoliaPage] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
@@ -120,12 +120,16 @@ export default function UserView() {
 
       try {
         if (tab === 'all') {
-          const slice = user!.submitted.slice(0, PAGE_SIZE);
-          const fetched = await getRawSubmissions(slice, controller.signal);
+          setPendingIds(user!.submitted);
+          const { items: fetched, failedIds } = await getRawSubmissions(
+            user!.submitted.slice(0, PAGE_SIZE),
+            controller.signal
+          );
           if (cancelled) return;
+          const rest = [...user!.submitted.slice(PAGE_SIZE), ...failedIds];
           setItems(fetched);
-          setOffset(slice.length);
-          setHasMore(slice.length < user!.submitted.length);
+          setPendingIds(rest);
+          setHasMore(rest.length > 0);
         } else {
           const tags =
             tab === 'stories'
@@ -147,6 +151,8 @@ export default function UserView() {
         if (cancelled || controller.signal.aborted) return;
         console.error('Failed to load user submissions:', err);
         setItemsError('Could not load recent activity.');
+        // Load more tries the first page again.
+        if (tab === 'all') setHasMore(true);
       } finally {
         if (!cancelled) setLoadingItems(false);
       }
@@ -171,13 +177,15 @@ export default function UserView() {
 
     try {
       if (tab === 'all') {
-        const slice = user.submitted.slice(offset, offset + PAGE_SIZE);
-        const fetched = await getRawSubmissions(slice, controller.signal);
+        const { items: fetched, failedIds } = await getRawSubmissions(
+          pendingIds.slice(0, PAGE_SIZE),
+          controller.signal
+        );
         if (controller.signal.aborted) return;
+        const rest = [...pendingIds.slice(PAGE_SIZE), ...failedIds];
         setItems((prev) => mergeUniqueSubmissions(prev, fetched));
-        const nextOffset = offset + slice.length;
-        setOffset(nextOffset);
-        setHasMore(nextOffset < user.submitted.length);
+        setPendingIds(rest);
+        setHasMore(rest.length > 0);
       } else {
         const tags =
           tab === 'stories'
@@ -202,7 +210,7 @@ export default function UserView() {
     } finally {
       if (!controller.signal.aborted) setLoadingItems(false);
     }
-  }, [algoliaPage, hasMore, loadingItems, offset, tab, user]);
+  }, [algoliaPage, hasMore, loadingItems, pendingIds, tab, user]);
 
   const hnUrl = userId
     ? `https://news.ycombinator.com/user?id=${encodeURIComponent(userId)}`
@@ -350,7 +358,7 @@ export default function UserView() {
           <div className={styles.status} role="status" aria-live="polite">
             Loading activity...
           </div>
-        ) : items.length === 0 ? (
+        ) : itemsError && items.length === 0 ? null : items.length === 0 ? (
           <div className={styles.empty}>No public {tab === 'all' ? 'activity' : tab} found.</div>
         ) : (
           <ol className={styles.list}>

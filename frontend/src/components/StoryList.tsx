@@ -42,13 +42,12 @@ import pageStyles from "../app/page.module.css";
 import styles from "./StoryList.module.css";
 
 interface StoryListProps {
-  r2Stories: HNItem[];
-  apiStories: HNItem[];
+  allItems: HNItem[];
   onLoadMore?: () => void;
   loadingMore: boolean;
   hasMore: boolean;
-  totalAvailable?: number;
-  preloading?: boolean;
+  onLoadAll?: () => void;
+  onShowNew?: () => void;
   disableReadFilter?: boolean;
   maskAnalytics?: boolean;
 }
@@ -159,13 +158,12 @@ function isBackdropHit(
 }
 
 export default function StoryList({
-  r2Stories,
-  apiStories,
+  allItems,
   onLoadMore,
   loadingMore,
   hasMore,
-  totalAvailable,
-  preloading = false,
+  onLoadAll,
+  onShowNew,
   disableReadFilter = false,
   maskAnalytics = false,
 }: StoryListProps) {
@@ -187,18 +185,6 @@ export default function StoryList({
   const handleToggleRead = useCallback((id: number) => {
     toggleRead(id);
   }, []);
-  // stories.json is a snapshot and the live ranking shifts under it, so the two
-  // sources can describe the same story. Merge on id.
-  const allItems = useMemo(() => {
-    const seen = new Set<number>();
-    const merged: HNItem[] = [];
-    for (const item of [...r2Stories, ...apiStories]) {
-      if (seen.has(item.id)) continue;
-      seen.add(item.id);
-      merged.push(item);
-    }
-    return merged;
-  }, [r2Stories, apiStories]);
   const filters = useFilters();
   const [sortMode, setSortMode] = useState<FeedSortMode>("default");
   const [filterQuery, setFilterQuery] = useState("");
@@ -353,21 +339,19 @@ export default function StoryList({
     }
   }, [visibleItems.length]);
   const shotKeys = useMemo(
-    () => allItems.map((s) => s.shot).filter((k): k is string => !!k),
-    [allItems]
+    () => displayedEntries.slice(0, isMobile ? Math.max(15, visibleCount - 15) : visibleCount + 10)
+      .map(({ item }) => item.shot).filter((key): key is string => !!key),
+    [displayedEntries, visibleCount, isMobile]
   );
-  // Sequentially waterfall-load screenshots ahead of the current viewport:
-  // +75 on desktop (starting at 105) and +30 on mobile (starting at 60).
-  const prefetchCount = visibleCount + (isMobile ? 30 : 75);
   const prefetchEnabled =
     settings.prefetchPreviews &&
     (isMobile ? settings.mobileView !== "none" : settings.hoverPreviews);
-  usePrefetchImages(shotKeys, prefetchCount, prefetchEnabled);
+  usePrefetchImages(shotKeys, prefetchEnabled);
 
   const moreToCome =
-    loadingMore || preloading || hasMore || visibleCount < itemCount;
+    loadingMore || hasMore || visibleCount < itemCount;
   const waitingOnNetwork =
-    (loadingMore || preloading) && visibleCount >= itemCount;
+    loadingMore && visibleCount >= itemCount;
 
   const statusText = waitingOnNetwork
     ? "Loading more stories..."
@@ -386,7 +370,6 @@ export default function StoryList({
             ? ""
             : "You've reached the end."
         : "";
-  void totalAvailable;
 
   // --- Shared desktop hover preview ---
   const [displayItem, setDisplayItem] = useState<HNItem | null>(null);
@@ -760,6 +743,9 @@ export default function StoryList({
         </div>
 
         <div className={styles.filterControls}>
+          {onShowNew && (
+            <button type="button" className={styles.readBarBtn} onClick={onShowNew}>Show new stories</button>
+          )}
           <input
             type="search"
             value={filterQuery}
@@ -768,6 +754,11 @@ export default function StoryList({
             aria-label="Filter loaded stories by title, domain, or author"
             className={styles.filterInput}
           />
+          {onLoadAll && hasMore && (trimmedQuery || sortMode !== 'default' || itemCount === 0) && (
+            <button type="button" className={styles.readBarBtn} onClick={onLoadAll} disabled={loadingMore}>
+              {loadingMore ? 'Loading...' : 'Load all stories'}
+            </button>
+          )}
           {!disableReadFilter && (readInFeedCount > 0 || hideRead) && (
             <button
               type="button"

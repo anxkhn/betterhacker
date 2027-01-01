@@ -1,7 +1,7 @@
 import { appendFile, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DEFAULT_RENDER, RENDERER_VERSION, Renderer, classifyCaptureFailure, type CaptureErrorCode } from './render.ts';
-import { extractDomain, type StoryHint } from './fallback-card.ts';
+import { extractDomain, type StoryHint } from '../../shared/fallback-card.ts';
 import { publicTarget, startPublicProxy } from './public-proxy.ts';
 import { refreshFeedsSnapshot, type FeedName } from './refresh-feeds.ts';
 
@@ -150,7 +150,7 @@ const stop = () => { stopping = true; void renderer?.close(); };
 process.once('SIGTERM', stop);
 process.once('SIGINT', stop);
 const batchSize = Math.min(1000, Math.max(1, Number(process.env.CAPTURE_BATCH_SIZE) || 100));
-const deadline = setTimeout(stop, Math.min(3_600_000, Math.max(220_000, Number(process.env.CAPTURE_RUN_MS) || 260_000)));
+const deadline = setTimeout(stop, Math.min(3_600_000, Math.max(1_000, Number(process.env.CAPTURE_RUN_MS) || 210_000)));
 let cursor = 0;
 let capturedCount = 0;
 let failedCount = 0;

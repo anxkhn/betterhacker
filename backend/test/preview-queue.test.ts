@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { PRIVATE_HOST_PATTERN } from '../src/screenshot.ts';
 import * as store from '../src/store.ts';
-import * as urls from '../src/url-key.ts';
+import * as urls from '../../shared/url-key.ts';
 
 test('capture the submitted host and slash without changing the shared cache key', () => {
   const link = 'https://www.example.org/story/?utm_source=hn&id=4#replies';
@@ -19,6 +19,17 @@ function fixture() {
   db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
   const queries: string[] = [];
   const d1 = {
+    async batch(statements: { run: () => unknown }[]) {
+      db.exec('BEGIN');
+      try {
+        const results = statements.map(stmt => stmt.run());
+        db.exec('COMMIT');
+        return results;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
     prepare(sql: string) {
       const stmt = db.prepare(sql);
       const bind = (...args: (string | number)[]) => ({
@@ -37,10 +48,57 @@ function fixture() {
       });
       return { bind, ...bind() };
     },
-    batch: async (list: { run(): unknown }[]) => list.map((stmt) => stmt.run()),
   } as unknown as D1Database;
   return { db, d1, queries };
 }
+
+test('an interrupted queue insert cannot strand a story; recovery is bounded and keeps the corrected URL', async t => {
+  const { db, d1 } = fixture();
+  t.after(() => db.close());
+  const row = { storyId: 1, urlKey: 'key', payload: { title: 'Example' } };
+  const jobs = new Map([['key', 'https://www.example.org/story/']]);
+  db.exec(`CREATE TRIGGER fail_insert BEFORE INSERT ON shots BEGIN SELECT raise(ABORT,'interrupted'); END`);
+  await assert.rejects(store.putStories(d1, [row], jobs, 3), /interrupted/);
+  assert.equal((await store.getKnownStories(d1, [1])).size, 0);
+  db.exec('DROP TRIGGER fail_insert');
+  assert.equal(await store.putStories(d1, [row], jobs, 3), 1);
+  db.exec(`UPDATE shots SET attempts = 2, url = 'https://example.org/story'`);
+  assert.equal(await store.markFailed(d1, 'key', 'timeout', 3), 'dead');
+  const recover = new Set(['key']);
+  assert.equal(await store.putStories(d1, [], jobs, 3, recover), 0);
+  db.exec('UPDATE shots SET next_retry_at = 0');
+  const same = new Map([['key', 'https://example.org/story']]);
+  assert.equal(await store.putStories(d1, [], same, 3), 0, 'a secondary repost cannot revive a dead job');
+  assert.equal(await store.putStories(d1, [], jobs, 3, recover), 1);
+  const [retry] = await store.claimJobs(d1, 'agent', 1, 120);
+  assert.equal(retry.url, jobs.get('key'));
+  assert.equal(retry.attempts, 3);
+  assert.equal(await store.markFailed(d1, 'key', 'timeout', 3), 'retry');
+  const [card] = await store.claimJobs(d1, 'agent', 1, 120);
+  assert.equal(card.attempts, 4);
+  assert.equal(await store.markFailed(d1, 'key', 'card failed', 3), 'dead');
+  assert.equal(await store.putStories(d1, [], jobs, 3, recover), 0);
+});
+
+test('overlapping captures cannot spend the same reservation and unused time is released', async t => {
+  const { db, d1 } = fixture();
+  t.after(() => db.close());
+  const day = store.utcDay();
+  const reserve = () => store.reserveBudget(d1, day, 15000, 20000);
+  assert.deepEqual(await Promise.all([reserve(), reserve()]), [true, false]);
+  await store.settleBudget(d1, day, -12000, false);
+  assert.equal(await reserve(), true);
+  await store.settleBudget(d1, day, -7000, true);
+  assert.deepEqual(await store.getBudget(d1, day), { browserMs: 11000, shots: 1 });
+});
+
+test('story pruning only deletes the oldest rows with deterministic ties', async t => {
+  const { db, d1 } = fixture();
+  t.after(() => db.close());
+  db.exec(`INSERT INTO stories VALUES (1,NULL,'{}',2),(2,NULL,'{}',2),(3,NULL,'{}',1)`);
+  assert.equal(await store.pruneStories(d1, 1), 2);
+  assert.deepEqual([...(await store.getKnownStories(d1, [1,2,3])).keys()], [2]);
+});
 
 test('one lookup per 100 stories includes captures; an idle queue never re-reads the rankings', async (t) => {
   const { db, d1, queries } = fixture();
@@ -146,7 +204,15 @@ test('an expired lease counts as an attempt and ends in a dead row', async (t) =
   db.exec(`UPDATE shots SET status = 'claimed', lease_until = 5 WHERE url_key = 'crash'`);
   await store.reclaimExpiredLeases(d1, 3);
   assert.equal(row().status, 'dead');
+  assert.ok(Number(row().next_retry_at) >= now + 21_600, 'the one late retry waits six hours');
   assert.equal(await store.reclaimExpiredLeases(d1, 3), 0);
+  // The late retry and then the card job expire too.
+  for (const status of ['retry', 'dead']) {
+    db.exec(`UPDATE shots SET status = 'claimed', lease_until = 5 WHERE url_key = 'crash'`);
+    await store.reclaimExpiredLeases(d1, 3);
+    assert.equal(row().status, status);
+    assert.ok(Number(row().next_retry_at) < now + 305, 'the card job does not wait');
+  }
 });
 
 test('a dead www variant does not block another address, and visitors cannot choose the URL', async (t) => {
@@ -155,10 +221,11 @@ test('a dead www variant does not block another address, and visitors cannot cho
   db.exec(`INSERT INTO shots (url_key, url, status, attempts, enqueued_at) VALUES
     ('a', 'https://www.example.org/', 'dead', 3, 1), ('b', 'https://www.example.org/b', 'ok', 1, 1)`);
   const url = (key: string) => ({ ...db.prepare('SELECT url, status, attempts FROM shots WHERE url_key = ?').get(key) });
-  await store.enqueue(d1, [{ urlKey: 'a', url: 'https://www.example.org/' }, { urlKey: 'b', url: 'https://example.org/b' }]);
+  const enqueue = (jobs: Record<string, string>) => store.putStories(d1, [], new Map(Object.entries(jobs)), 3);
+  assert.equal(await enqueue({ a: 'https://www.example.org/', b: 'https://example.org/b' }), 0);
   assert.equal(url('a').status, 'dead');
   assert.deepEqual(url('b'), { url: 'https://www.example.org/b', status: 'ok', attempts: 1 });
-  await store.enqueue(d1, [{ urlKey: 'a', url: 'https://example.org/' }]);
+  assert.equal(await enqueue({ a: 'https://example.org/' }), 1);
   assert.deepEqual(url('a'), { url: 'https://example.org/', status: 'pending', attempts: 0 });
 
   db.prepare(`INSERT INTO stories VALUES (1, 'c', ?, 1)`).run(JSON.stringify({ url: 'https://example.org/c/' }));

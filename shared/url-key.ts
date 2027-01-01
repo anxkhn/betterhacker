@@ -1,5 +1,5 @@
 /**
- * Screenshots are keyed by a hash of the normalized URL, not by story id.
+ * All three clients key screenshots by a hash of the normalized URL.
  * Reposts put the same article under several ids, and id-keying would re-render
  * the identical page each time.
  */

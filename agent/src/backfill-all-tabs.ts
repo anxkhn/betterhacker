@@ -4,65 +4,13 @@
  * the Worker (backed by cdn.anaskhan.me/betterhacker in R2) while also populating
  * the local Azure data directory when BETTERHACKER_DATA is set.
  */
-import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { captureUrl, normalizeUrl, urlKey } from '../../shared/url-key.ts';
 import { join } from 'node:path';
-import { extractDomain, RENDERER_VERSION, type StoryHint } from './fallback-card.ts';
+import { extractDomain, RENDERER_VERSION, type StoryHint } from '../../shared/fallback-card.ts';
 import { publicTarget, startPublicProxy } from './public-proxy.ts';
 import { HN_FEEDS, refreshFeedsSnapshot, type FeedName, type FeedStory } from './refresh-feeds.ts';
 import { DEFAULT_RENDER, Renderer, classifyCaptureFailure } from './render.ts';
-
-const TRACKING_PARAMS: RegExp[] = [
-  /^utm_/i,
-  /^fbclid$/i,
-  /^gclid$/i,
-  /^dclid$/i,
-  /^msclkid$/i,
-  /^mc_(cid|eid)$/i,
-  /^igshid$/i,
-  /^_hs(enc|mi)$/i,
-  /^ref$/i,
-  /^referrer$/i,
-  /^source$/i,
-  /^s$/i,
-];
-
-function isTracking(key: string): boolean {
-  return TRACKING_PARAMS.some((re) => re.test(key));
-}
-
-export function normalizeUrl(raw: string): string | null {
-  let u: URL;
-  try {
-    u = new URL(raw.trim());
-  } catch {
-    return null;
-  }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-  u.protocol = 'https:';
-  u.hostname = u.hostname.toLowerCase().replace(/^www\./, '');
-  u.hash = '';
-  u.username = '';
-  u.password = '';
-  if (u.port === '80' || u.port === '443') u.port = '';
-
-  const params = [...u.searchParams.entries()]
-    .filter(([k]) => !isTracking(k))
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  u.search = '';
-  for (const [k, v] of params) u.searchParams.append(k, v);
-
-  if (u.pathname.length > 1 && u.pathname.endsWith('/')) {
-    u.pathname = u.pathname.slice(0, -1);
-  }
-  let out = u.toString();
-  if (u.pathname === '/' && !u.search) out = out.replace(/\/$/, '');
-  return out;
-}
-
-export function urlKeyFor(normalized: string): string {
-  return createHash('sha256').update(normalized).digest('hex').slice(0, 20);
-}
 
 const WORKER_URL = (process.env.WORKER_URL ?? '').replace(/\/+$/, '');
 const AGENT_TOKEN = process.env.AGENT_TOKEN ?? '';
@@ -130,7 +78,6 @@ async function publishAllFeeds(): Promise<void> {
 
 interface TargetItem {
   urlKey: string;
-  normalizedUrl: string;
   rawUrl: string;
   stories: Array<{ id: number; url: string }>;
   hint: StoryHint;
@@ -156,7 +103,7 @@ for (let rankIndex = 0; rankIndex < maxLen; rankIndex++) {
     if (!story?.url) continue;
     const normalized = normalizeUrl(story.url);
     if (!normalized) continue;
-    const key = urlKeyFor(normalized);
+    const key = await urlKey(normalized);
     const existing = byKey.get(key);
     if (existing) {
       if (!existing.stories.some((entry) => entry.id === story.id)) {
@@ -164,18 +111,14 @@ for (let rankIndex = 0; rankIndex < maxLen; rankIndex++) {
       }
       continue;
     }
-    // The key ignores tracking parameters, so render without them. Same rule as captureUrl in the backend.
-    const submitted = new URL(story.url.trim());
-    const target = new URL(normalized);
-    target.hostname = submitted.hostname;
-    target.pathname = submitted.pathname;
+    // The key ignores tracking parameters, so render without them.
+    const target = captureUrl(story.url)!;
     byKey.set(key, {
       urlKey: key,
-      normalizedUrl: normalized,
-      rawUrl: target.href,
+      rawUrl: target,
       stories: [{ id: story.id, url: story.url }],
       // All stories with this URL share the image, so it must not show the title or user of one of them.
-      hint: { url: target.href, domain: extractDomain(target.href) },
+      hint: { url: target, domain: extractDomain(target) },
     });
     orderedKeys.push(key);
   }
@@ -231,8 +174,6 @@ let cursor = 0;
 let done = 0;
 let okCount = 0;
 let failCount = 0;
-let lastPublishedBucket = 0;
-let feedPublish: Promise<void> = Promise.resolve();
 let cacheWrite = Promise.resolve();
 const flushCache = () => {
   cacheWrite = cacheWrite
@@ -297,11 +238,6 @@ try {
             console.log(`[${done}/${targets.length}] ok=${okCount} fail=${failCount} last=${target.rawUrl}`);
             await flushCache();
           }
-          const publishBucket = Math.floor(okCount / 100);
-          if (publishBucket > lastPublishedBucket) {
-            lastPublishedBucket = publishBucket;
-            feedPublish = feedPublish.then(() => publishAllFeeds());
-          }
         } catch (error) {
           if (stopping) break;
           failCount++;
@@ -317,8 +253,7 @@ try {
     }),
   );
   await flushCache();
-  await feedPublish;
-  await publishAllFeeds();
+  if (okCount > 0 && process.argv.includes('--publish')) await publishAllFeeds();
 } finally {
   await renderer.close();
   await proxy.close();

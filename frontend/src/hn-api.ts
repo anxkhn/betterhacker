@@ -29,6 +29,7 @@ export interface HNComment {
   parentId?: number | null;
   storyId?: number | null;
   children: HNComment[];
+  replyIds?: number[];
 }
 
 export interface HNPollOption {
@@ -51,6 +52,7 @@ export interface HNItemDetail {
   storyId: number | null;
   commentsCount: number;
   children: HNComment[];
+  replyIds?: number[];
   options: HNPollOption[];
   deleted?: boolean;
   dead?: boolean;
@@ -155,10 +157,6 @@ export async function getFeedStoryIds(
   return ids;
 }
 
-export async function getTopStoryIds(signal?: AbortSignal): Promise<number[]> {
-  return getFeedStoryIds('top', signal);
-}
-
 function chunkArray<T>(array: T[], size: number): T[][] {
   const result: T[][] = [];
   for (let i = 0; i < array.length; i += size) {
@@ -167,41 +165,30 @@ function chunkArray<T>(array: T[], size: number): T[][] {
   return result;
 }
 
-/**
- * Hydrates a known list of story ids. Kept separate from getTopStories so that
- * callers which already hold the topstories ranking do not have to re-request
- * it.
- */
 export async function getStoriesFromIds(
   ids: number[],
   signal?: AbortSignal
-): Promise<HNItem[]> {
-  const chunks = chunkArray(ids, 50);
-  let allItems: HNItem[] = [];
+) {
+  const chunks = chunkArray(ids, 10);
+  const allItems: HNItem[] = [];
+  const failedIds: number[] = [];
 
   for (const chunk of chunks) {
     if (signal?.aborted) break;
     const results = await Promise.allSettled(
       chunk.map((id) => getItem(id, signal))
     );
-    const validItems: HNItem[] = [];
     for (let i = 0; i < results.length; i++) {
       const result = results[i];
       if (result.status === 'fulfilled') {
-        if (result.value !== null) validItems.push(result.value);
+        if (result.value !== null) allItems.push(result.value);
       } else if (!signal?.aborted) {
-        console.error(`Error fetching item ${chunk[i]}:`, result.reason);
+        failedIds.push(chunk[i]);
       }
     }
-    allItems = [...allItems, ...validItems];
   }
 
-  return allItems;
-}
-
-export async function getTopStories(limit = 100): Promise<HNItem[]> {
-  const ids = await getTopStoryIds();
-  return getStoriesFromIds(ids.slice(0, limit));
+  return { items: allItems, failedIds };
 }
 
 function parseStoryUrl(rawUrl: unknown, id: number): { url: string; domain: string } {
@@ -335,41 +322,27 @@ async function fetchFirebaseRawItem(
   return data as FirebaseRawItem;
 }
 
-async function hydrateFirebaseComments(
-  kidIds: number[],
-  depth: number,
-  budget: { remaining: number },
-  signal?: AbortSignal
-): Promise<HNComment[]> {
-  if (!kidIds.length || depth > 5 || budget.remaining <= 0 || signal?.aborted) {
-    return [];
-  }
-  const slice = kidIds.slice(0, Math.min(kidIds.length, budget.remaining));
-  budget.remaining -= slice.length;
-
-  const settled = await Promise.allSettled(
-    slice.map((kidId) => fetchFirebaseRawItem(kidId, signal))
-  );
+export async function getCommentPage(ids: number[], signal?: AbortSignal) {
+  const page = ids.slice(0, 20);
   const comments: HNComment[] = [];
-
-  for (const result of settled) {
-    if (result.status !== 'fulfilled' || !result.value) continue;
-    const raw = result.value;
-    if (raw.deleted || raw.dead) continue;
-    const children =
-      Array.isArray(raw.kids) && raw.kids.length > 0
-        ? await hydrateFirebaseComments(raw.kids, depth + 1, budget, signal)
-        : [];
-    comments.push({
-      id: raw.id,
-      author: raw.by ?? null,
-      time: raw.time ?? 0,
-      text: raw.text ?? null,
-      parentId: raw.parent ?? null,
-      children,
-    });
+  const failed: number[] = [];
+  for (const chunk of chunkArray(page, 6)) {
+    signal?.throwIfAborted();
+    const results = await Promise.allSettled(chunk.map(id => fetchFirebaseRawItem(id, signal)));
+    for (const [i, result] of results.entries()) {
+      if (result.status === 'rejected') {
+        failed.push(chunk[i]);
+        continue;
+      }
+      const raw = result.value;
+      if (!raw || raw.dead || (raw.deleted && !raw.kids?.length)) continue;
+      comments.push({
+        id: raw.id, author: raw.by ?? null, time: raw.time ?? 0, text: raw.text ?? null,
+        parentId: raw.parent ?? null, children: [], replyIds: raw.kids,
+      });
+    }
   }
-  return comments;
+  return { comments, remaining: [...ids.slice(page.length), ...failed] };
 }
 
 export async function getItemDetail(
@@ -401,17 +374,16 @@ export async function getItemDetail(
   }
 
   let children: HNComment[] = [];
+  let replyIds: number[] | undefined;
   if (algolia && Array.isArray(algolia.children)) {
     children = algolia.children
       .map(mapAlgoliaComment)
       .filter((c): c is HNComment => c !== null);
-  } else if (fb && Array.isArray(fb.kids) && fb.kids.length > 0) {
-    children = await hydrateFirebaseComments(
-      fb.kids,
-      0,
-      { remaining: 80 },
-      signal
-    );
+  }
+  if (!children.length && fb?.kids?.length) {
+    const page = await getCommentPage(fb.kids, signal);
+    children = page.comments;
+    replyIds = page.remaining;
   }
 
   let options: HNPollOption[] = [];
@@ -463,6 +435,7 @@ export async function getItemDetail(
     storyId: algolia?.story_id ?? null,
     commentsCount,
     children,
+    replyIds,
     options,
     deleted: Boolean(fb?.deleted),
     dead: Boolean(fb?.dead),
@@ -492,14 +465,18 @@ export async function getUser(
   };
 }
 
+/** Throws when every request fails. After a partial failure, `failedIds` can be tried again. */
 export async function getRawSubmissions(
   ids: number[],
   signal?: AbortSignal
-): Promise<HNSubmission[]> {
-  if (!ids.length) return [];
+): Promise<{ items: HNSubmission[]; failedIds: number[] }> {
   const settled = await Promise.allSettled(
     ids.map((id) => fetchFirebaseRawItem(id, signal))
   );
+  const failedIds = ids.filter((_, i) => settled[i].status === 'rejected');
+  if (ids.length && failedIds.length === ids.length) {
+    throw new Error('Could not load any submission');
+  }
   const items: HNSubmission[] = [];
   for (const result of settled) {
     if (result.status !== 'fulfilled' || !result.value) continue;
@@ -521,7 +498,7 @@ export async function getRawSubmissions(
       parentId: raw.parent,
     });
   }
-  return items;
+  return { items, failedIds };
 }
 
 interface AlgoliaHit {

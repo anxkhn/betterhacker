@@ -61,10 +61,6 @@ export async function getFeedStoryIds(
   return limit !== undefined ? ids.slice(0, limit) : ids;
 }
 
-export async function getTopStoryIds(): Promise<number[]> {
-  return getFeedStoryIds('top');
-}
-
 async function getStory(id: number): Promise<HNStory | null> {
   try {
     const res = await fetch(`${HN_API_BASE}/item/${id}.json`, {

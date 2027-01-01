@@ -7,6 +7,7 @@ set -euo pipefail
 here="$(dirname "$(realpath "$0")")"
 source="$(dirname "$here")/agent"
 target=/opt/betterhacker/agent
+shared=/opt/betterhacker/shared
 env_file=/etc/betterhacker/worker-agent.env
 unit=betterhacker-worker-agent.service
 
@@ -27,9 +28,11 @@ if [[ "$source" != "$target" ]]; then
   rm -rf "$target/src"
   tar -C "$source" --exclude=./node_modules --exclude=./.runtime --exclude='./.env*' -cf - . |
     tar -C "$target" --no-same-owner -xf -
+  rm -rf "$shared"
+  cp -r "$(dirname "$here")/shared" "$shared"
 fi
-chown -R root:root "$target"
-chmod -R go-w,a+rX "$target"
+chown -R root:root "$target" "$shared"
+chmod -R go-w,a+rX "$target" "$shared"
 umask 022
 cd "$target"
 rm -rf .runtime

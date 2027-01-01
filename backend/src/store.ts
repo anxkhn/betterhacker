@@ -3,7 +3,7 @@
  * per query and 50 queries per Worker invocation on the free plan.
  */
 
-import { captureUrl } from './url-key.ts';
+import { captureUrl } from '../../shared/url-key.ts';
 
 export type ShotStatus = 'pending' | 'claimed' | 'ok' | 'retry' | 'dead';
 
@@ -13,6 +13,8 @@ export interface StoryRow {
   payload: string;
   seen_at: number;
   status: ShotStatus | null;
+  attempts: number | null;
+  next_retry_at: number | null;
   priority: number | null;
   captured_at: number | null;
   source: 'agent' | 'backstop' | null;
@@ -55,7 +57,7 @@ export async function getKnownStories(
     const { results } = await db
       .prepare(
         `SELECT s.story_id, s.url_key, s.payload, s.seen_at,
-                q.status, q.priority, q.captured_at, q.source
+                q.status, q.priority, q.captured_at, q.source, q.attempts, q.next_retry_at
            FROM stories s LEFT JOIN shots q ON q.url_key = s.url_key
           WHERE s.story_id IN (${placeholders})`
       )
@@ -68,68 +70,57 @@ export async function getKnownStories(
 
 export async function putStories(
   db: D1Database,
-  rows: { storyId: number; urlKey: string | null; payload: unknown; urlKeyUnchanged?: boolean }[]
-): Promise<void> {
-  if (rows.length === 0) return;
+  rows: { storyId: number; urlKey: string | null; payload: unknown; urlKeyUnchanged?: boolean }[],
+  pending: Map<string, string>,
+  maxAttempts: number,
+  recover: Set<string> = new Set()
+): Promise<number> {
+  if (!rows.length && !pending.size) return 0;
   const now = nowSec();
   // Omitting url_key from UPDATE avoids rewriting idx_stories_url in SQLite,
   // cutting each unchanged-key refresh from 2 rows_written to 1.
-  const updateSameKeyStmt = db.prepare(
-    `UPDATE stories SET payload = ?, seen_at = ? WHERE story_id = ?`
-  );
-  const upsertStmt = db.prepare(
+  const statements: D1PreparedStatement[] = [];
+  const updates = rows.filter(r => r.urlKeyUnchanged);
+  if (updates.length) statements.push(db.prepare(
+    `UPDATE stories SET payload = item.value, seen_at = ? FROM json_each(?) AS item
+     WHERE stories.story_id = CAST(item.key AS INTEGER)`
+  ).bind(now, JSON.stringify(Object.fromEntries(updates.map(r => [r.storyId, r.payload])))));
+  const inserts = rows.filter(r => !r.urlKeyUnchanged);
+  if (inserts.length) statements.push(db.prepare(
     `INSERT INTO stories (story_id, url_key, payload, seen_at)
-     VALUES (?, ?, ?, ?)
+     SELECT json_extract(value, '$.storyId'), json_extract(value, '$.urlKey'),
+            json_extract(value, '$.payload'), ? FROM json_each(?) WHERE true
      ON CONFLICT(story_id) DO UPDATE SET
        url_key = excluded.url_key,
        payload = excluded.payload,
        seen_at = excluded.seen_at`
-  );
-  await db.batch(
-    rows.map((r) =>
-      r.urlKeyUnchanged
-        ? updateSameKeyStmt.bind(JSON.stringify(r.payload), now, r.storyId)
-        : upsertStmt.bind(r.storyId, r.urlKey, JSON.stringify(r.payload), now)
-    )
-  );
+  ).bind(now, JSON.stringify(inserts)));
+  // Never reset an 'ok' row or retry the same dead URL. The www and slash variants share
+  // a key, so a dead variant must not block a story with another address.
+  if (pending.size) statements.push(db.prepare(
+    `INSERT INTO shots (url_key, url, status, enqueued_at)
+     SELECT key, value, 'pending', ?1 FROM json_each(?2) WHERE true
+     ON CONFLICT(url_key) DO UPDATE SET url = excluded.url, status = 'pending',
+       attempts = CASE WHEN shots.url_key IN (SELECT value FROM json_each(?3)) THEN shots.attempts ELSE 0 END,
+       enqueued_at = excluded.enqueued_at, next_retry_at = 0
+     WHERE shots.status = 'dead' AND CASE WHEN shots.url_key IN (SELECT value FROM json_each(?3))
+       THEN shots.attempts = ?4 AND shots.next_retry_at <= ?1 ELSE shots.url != excluded.url END`
+  ).bind(now, JSON.stringify(Object.fromEntries(pending)), JSON.stringify([...recover]), maxAttempts));
+  const results = await db.batch(statements);
+  return pending.size ? results.at(-1)?.meta.changes ?? 0 : 0;
 }
 
 /** Keep the table bounded so stories lookups stay cheap. */
 export async function pruneStories(db: D1Database, keep: number): Promise<number> {
   const res = await db
     .prepare(
-      `DELETE FROM stories WHERE story_id NOT IN (
-         SELECT story_id FROM stories ORDER BY seen_at DESC LIMIT ?
+      `DELETE FROM stories WHERE story_id IN (
+         SELECT story_id FROM stories ORDER BY seen_at DESC, story_id DESC LIMIT -1 OFFSET ?
        )`
     )
     .bind(keep)
     .run();
   return res.meta?.changes ?? 0;
-}
-
-/* -------------------------------------------------------------------------- */
-/* Queue                                                                       */
-/* -------------------------------------------------------------------------- */
-
-/**
- * Never reset an 'ok' row or retry the same dead URL. The www and slash variants
- * share a key, so a dead variant must not block a story with another address.
- */
-export async function enqueue(
-  db: D1Database,
-  items: { urlKey: string; url: string }[]
-): Promise<void> {
-  if (items.length === 0) return;
-  const now = nowSec();
-  const stmt = db.prepare(
-    `INSERT INTO shots (url_key, url, status, enqueued_at, next_retry_at)
-     VALUES (?, ?, 'pending', ?, 0)
-     ON CONFLICT(url_key) DO UPDATE SET
-       url = excluded.url, status = 'pending', attempts = 0,
-       enqueued_at = excluded.enqueued_at, next_retry_at = 0
-     WHERE shots.status = 'dead' AND shots.url != excluded.url`
-  );
-  await db.batch(items.map((i) => stmt.bind(i.urlKey, i.url, now)));
 }
 
 /** Derive tiers from the feed lookup. Only touch the queue for actual rank changes. */
@@ -226,19 +217,20 @@ export async function staleJobs(
 /**
  * An expired lease counts as an attempt: a page that stops its renderer cannot
  * report the failure. The random delay separates that page from the other jobs
- * of the same batch.
+ * of the same batch. The limits match markFailed, so one late retry stays possible.
  */
 export async function reclaimExpiredLeases(db: D1Database, maxAttempts: number): Promise<number> {
   const now = nowSec();
   const res = await db
     .prepare(
       `UPDATE shots SET attempts = attempts + 1, last_error = 'lease expired',
-          status = CASE WHEN attempts + 1 >= ? THEN 'dead' ELSE 'retry' END,
-          next_retry_at = ? + MIN(300 << (2 * MIN(attempts, 5)), 86400) + ABS(RANDOM() % 300),
+          status = CASE WHEN attempts + 1 = ?1 OR attempts > ?1 THEN 'dead' ELSE 'retry' END,
+          next_retry_at = ?2 + CASE WHEN attempts + 1 = ?1 THEN 21600 WHEN attempts >= ?1 THEN 0
+            ELSE MIN(300 << (2 * MIN(attempts, 5)), 86400) END + ABS(RANDOM() % 300),
           claimed_by = NULL, lease_until = 0
-        WHERE status = 'claimed' AND lease_until < ?`
+        WHERE status = 'claimed' AND lease_until < ?2`
     )
-    .bind(maxAttempts, now, now)
+    .bind(maxAttempts, now)
     .run();
   return res.meta?.changes ?? 0;
 }
@@ -318,10 +310,11 @@ export async function markFailed(
   if (prev?.status === 'ok') return 'ok';
 
   const attempts = (prev?.attempts ?? 0) + 1;
-  const dead = attempts >= maxAttempts;
+  // Top stories get one delayed retry, then a metadata card. A failed card is terminal.
+  const dead = attempts === maxAttempts || attempts > maxAttempts + 1;
   const status: ShotStatus = dead ? 'dead' : 'retry';
-  // 5m, 20m, 80m, 320m ... capped at 24h.
-  const backoff = dead ? 0 : Math.min(300 * 4 ** (attempts - 1), 86_400);
+  const backoff = attempts === maxAttempts ? 6 * 3600
+    : attempts > maxAttempts ? 0 : Math.min(300 * 4 ** (attempts - 1), 86_400);
 
   await db
     .prepare(
@@ -360,18 +353,16 @@ export async function queueStats(db: D1Database): Promise<QueueStats> {
 export interface DayBudget {
   browserMs: number;
   shots: number;
-  agentShots: number;
 }
 
 export async function getBudget(db: D1Database, day: string): Promise<DayBudget> {
   const row = await db
-    .prepare(`SELECT browser_ms, shots, agent_shots FROM budget WHERE day = ?`)
+    .prepare(`SELECT browser_ms, shots FROM budget WHERE day = ?`)
     .bind(day)
-    .first<{ browser_ms: number; shots: number; agent_shots: number }>();
+    .first<{ browser_ms: number; shots: number }>();
   return {
     browserMs: row?.browser_ms ?? 0,
     shots: row?.shots ?? 0,
-    agentShots: row?.agent_shots ?? 0,
   };
 }
 
@@ -537,39 +528,6 @@ export async function enqueuePriority(
     .bind(urlKey, url, nowSec())
     .run();
   return (res.meta?.changes ?? 0) > 0 ? 'queued' : 'exists';
-}
-
-/* -------------------------------------------------------------------------- */
-/* View counters                                                               */
-/* -------------------------------------------------------------------------- */
-
-export async function recordView(db: D1Database, day: string, path: string): Promise<void> {
-  await db.batch([
-    db
-      .prepare(
-        `INSERT INTO views_daily (day, path, views) VALUES (?, ?, 1)
-         ON CONFLICT(day, path) DO UPDATE SET views = views + 1`
-      )
-      .bind(day, path),
-    db.prepare(`UPDATE views_total SET views = views + 1 WHERE id = 1`),
-  ]);
-}
-
-export async function getViews(
-  db: D1Database,
-  day: string
-): Promise<{ total: number; today: number }> {
-  const [totalRow, todayRow] = await Promise.all([
-    db.prepare(`SELECT views FROM views_total WHERE id = 1`).first<{ views: number }>(),
-    db
-      .prepare(`SELECT COALESCE(SUM(views), 0) AS views FROM views_daily WHERE day = ?`)
-      .bind(day)
-      .first<{ views: number }>(),
-  ]);
-  return {
-    total: totalRow?.views ?? 0,
-    today: todayRow?.views ?? 0,
-  };
 }
 
 /* -------------------------------------------------------------------------- */

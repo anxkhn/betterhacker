@@ -77,6 +77,7 @@ export default function FromView() {
       setLoading(true);
       setError(null);
       setHits([]);
+      setNbHits(0);
       setHasMore(false);
       try {
         const res = await searchHN({
@@ -215,7 +216,7 @@ export default function FromView() {
         <div className={styles.status} role="status" aria-live="polite">
           Loading stories from {site || 'domain'}...
         </div>
-      ) : !site ? null : hits.length === 0 ? (
+      ) : !site || (error && hits.length === 0) ? null : hits.length === 0 ? (
         <div className={styles.empty}>No stories found for {site}.</div>
       ) : (
         <ol className={styles.list}>
@@ -281,7 +282,7 @@ export default function FromView() {
         </ol>
       )}
 
-      {hasMore && (
+      {site && hasMore && (
         <div className={styles.loadMoreWrap}>
           <button
             type="button"

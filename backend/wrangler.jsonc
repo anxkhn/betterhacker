@@ -2,6 +2,8 @@
 	"$schema": "./node_modules/wrangler/config-schema.json",
 	"name": "betterhacker-screenshot-worker",
 	"main": "src/index.ts",
+	// Keep the function sent to Chromium free of bundle-local name helpers.
+	"keep_names": false,
 	"compatibility_date": "2025-04-01",
 	"compatibility_flags": ["nodejs_compat"],
 	"workers_dev": false,
