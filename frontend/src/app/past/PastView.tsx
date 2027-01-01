@@ -106,6 +106,7 @@ export default function PastView() {
     return () => {
       cancelled = true;
       controller.abort();
+      loadMoreAbortRef.current?.abort();
     };
   }, [day]);
 

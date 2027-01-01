@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { getCommentPage, getItemDetail, getStoriesFromIds } from '../src/hn-api.ts';
+import { getCommentPage, getItemDetail, getRawSubmissions, getStoriesFromIds } from '../src/hn-api.ts';
 
 test('partial feed failures retain retry IDs but skip deleted stories', async t => {
   t.mock.method(globalThis, 'fetch', async url => {
@@ -11,6 +11,20 @@ test('partial feed failures retain retry IDs but skip deleted stories', async t 
   const { items, failedIds } = await getStoriesFromIds([1, 2, 3]);
   assert.deepEqual(items.map(item => item.id), [1]);
   assert.deepEqual(failedIds, [2]);
+});
+
+test('failed submissions stay available for a retry, and a fully failed page is an error', async t => {
+  let down = new Set(['2']);
+  t.mock.method(globalThis, 'fetch', async url => {
+    const id = url.split('/').at(-1).split('.')[0];
+    return down.has(id) ? new Response(null, { status: 503 }) : Response.json({ id: Number(id), type: 'story', time: 1, deleted: id === '3' });
+  });
+  const first = await getRawSubmissions([1, 2, 3]);
+  assert.deepEqual([first.items.map(item => item.id), first.failedIds], [[1], [2]]);
+  await assert.rejects(getRawSubmissions(first.failedIds));
+  down = new Set();
+  assert.deepEqual((await getRawSubmissions([2])).items.map(item => item.id), [2]);
+  assert.deepEqual(await getRawSubmissions([]), { items: [], failedIds: [] });
 });
 
 test('a stale empty discussion loads one bounded page and defers nested replies', async t => {

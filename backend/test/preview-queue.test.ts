@@ -211,6 +211,7 @@ test('an expired lease counts as an attempt and ends in a dead row', async (t) =
     db.exec(`UPDATE shots SET status = 'claimed', lease_until = 5 WHERE url_key = 'crash'`);
     await store.reclaimExpiredLeases(d1, 3);
     assert.equal(row().status, status);
+    assert.ok(Number(row().next_retry_at) < now + 305, 'the card job does not wait');
   }
 });
 

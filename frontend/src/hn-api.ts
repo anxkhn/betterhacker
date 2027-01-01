@@ -465,14 +465,18 @@ export async function getUser(
   };
 }
 
+/** Throws when every request fails. After a partial failure, `failedIds` can be tried again. */
 export async function getRawSubmissions(
   ids: number[],
   signal?: AbortSignal
-): Promise<HNSubmission[]> {
-  if (!ids.length) return [];
+): Promise<{ items: HNSubmission[]; failedIds: number[] }> {
   const settled = await Promise.allSettled(
     ids.map((id) => fetchFirebaseRawItem(id, signal))
   );
+  const failedIds = ids.filter((_, i) => settled[i].status === 'rejected');
+  if (ids.length && failedIds.length === ids.length) {
+    throw new Error('Could not load any submission');
+  }
   const items: HNSubmission[] = [];
   for (const result of settled) {
     if (result.status !== 'fulfilled' || !result.value) continue;
@@ -494,7 +498,7 @@ export async function getRawSubmissions(
       parentId: raw.parent,
     });
   }
-  return items;
+  return { items, failedIds };
 }
 
 interface AlgoliaHit {

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getFeedStoryIds, getStoriesFromIds, type HNFeedType, type HNItem } from '@/hn-api';
 import { feedJsonUrl } from '@/config';
+import { shotKeyForUrl } from '@/shot-key';
 import { clarityTag, initClarity } from '@/lib/clarity';
 import StoryList from './StoryList';
 import styles from '../app/page.module.css';
@@ -38,6 +39,15 @@ async function snapshot(feed: HNFeedType, signal: AbortSignal): Promise<HNItem[]
   return data.filter(item => Number.isSafeInteger(item?.id));
 }
 
+/** Stories from the HN API have no screenshot key. The key depends only on the URL, so derive it. */
+async function loadBatch(ids: number[], signal: AbortSignal) {
+  const { items, failedIds } = await getStoriesFromIds(ids, signal);
+  return {
+    items: await Promise.all(items.map(async item => item.url ? { ...item, shot: await shotKeyForUrl(item.url) } : item)),
+    failedIds,
+  };
+}
+
 export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
   const [page, setPage] = useState(() => cache.get(feed));
   const [incoming, setIncoming] = useState<HNItem[]>([]);
@@ -66,7 +76,7 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
       let stories = published.status === 'fulfilled' ? published.value : [];
       const fallback = !stories.length;
       if (fallback && !cached?.items.length && ids.length) {
-        const first = await getStoriesFromIds(ids.slice(0, BATCH_SIZE), signal);
+        const first = await loadBatch(ids.slice(0, BATCH_SIZE), signal);
         stories = first.items;
         ids = [...ids.slice(BATCH_SIZE), ...first.failedIds];
         if (signal.aborted) return;
@@ -106,7 +116,7 @@ export default function FeedView({ feed = 'top' }: { feed?: HNFeedType }) {
       do {
         const ids = cache.get(feed)?.remaining.slice(0, BATCH_SIZE) ?? [];
         if (!ids.length) break;
-        const { items, failedIds } = await getStoriesFromIds(ids, controller.signal);
+        const { items, failedIds } = await loadBatch(ids, controller.signal);
         const current = cache.get(feed);
         if (controller.signal.aborted || !current) return;
         const consumed = new Set(ids);

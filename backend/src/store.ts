@@ -225,7 +225,7 @@ export async function reclaimExpiredLeases(db: D1Database, maxAttempts: number):
     .prepare(
       `UPDATE shots SET attempts = attempts + 1, last_error = 'lease expired',
           status = CASE WHEN attempts + 1 = ?1 OR attempts > ?1 THEN 'dead' ELSE 'retry' END,
-          next_retry_at = ?2 + CASE WHEN attempts + 1 = ?1 THEN 21600
+          next_retry_at = ?2 + CASE WHEN attempts + 1 = ?1 THEN 21600 WHEN attempts >= ?1 THEN 0
             ELSE MIN(300 << (2 * MIN(attempts, 5)), 86400) END + ABS(RANDOM() % 300),
           claimed_by = NULL, lease_until = 0
         WHERE status = 'claimed' AND lease_until < ?2`
