@@ -63,6 +63,12 @@ stateDiagram-v2
 
 Existing D1 deployments need `backend/migrations/0002_top_priority.sql` once before deploying the Top 500 Worker, then `backend/migrations/0003_shot_expiry.sql` for indexed cleanup. New databases use `backend/schema.sql` directly. Run `node --test test/preview-queue.test.ts` from `backend/` with Node 24 to check queue ordering and URL handling.
 
+`0004_shots_without_rowid.sql` is optional for existing databases. It copies the shots table and recreates its indexes so the join can use the URL key directly. Test on a copy first and apply the entire migration in one transaction. The Worker works with either layout.
+
+Story and queue writes share a D1 batch. After three failed attempts, a Top story gets one more capture after six hours, then one metadata card attempt. A failed card stays dead. Existing dead jobs with no cooldown are eligible on the first sweep. Update the agent before the Worker so it understands `cardOnly` jobs.
+
+Each backstop job reserves 60 seconds of the daily browser budget atomically. It makes one Quick Action and reconciles the reservation with the reported time, including errors. Missing billing headers keep the reservation, except for rate limits. A 429 delays the job without consuming a capture attempt. The Worker allows seven external requests per fallback job after fetching HN rankings and items.
+
 The cache key still deduplicates `www` and trailing slash variants, but the agent visits the submitted host and path.
 
 The scheduled Worker publishes the feed independently of capture volume. Between full sweeps it reads the first 30 stories and their capture state from D1 and reuses the published tail from R2. Every third minute it reads the Top 500 and a rotating secondary feed together, uses those rows for queue priorities and both snapshots, and repairs missed updates. `/jobs/publish-feeds` is for explicit rebuilds, not the agent loop. A large capture backlog should not multiply 500-story reads by the number of batches.

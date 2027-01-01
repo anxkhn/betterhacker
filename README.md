@@ -44,7 +44,7 @@
 | **Hide stories, mute filters & feed sort** | Hide individual stories with an Undo toast, mute noisy domains or keywords in `/settings`, and sort or live-filter loaded stories by Rank, Points, Comments, or Newest. |
 | **Keyboard navigation** | Navigate feeds with `j`/`k`, open articles (`o`/`Enter`), discussions (`c`), or previews (`p`), focus search (`/`), jump between feeds (`g`+`t`/`n`/`b`/`a`/`s`/`j`), and open the shortcuts modal (`?`). |
 | **Dark, light paper & text sizing** | Switch between Dark, Light paper, and System themes with anti-flash hydration and Small/Default/Large text scaling in `/settings`. |
-| **500-story background preloading** | Hydrates up to 500 HN stories per feed in memory in bounded waves after first paint, paired with sequential waterfall image prefetching ahead of your scroll position. |
+| **On-demand feeds** | Browse up to 500 stories. Load more as you scroll, or load the full ranking when sorting or filtering. Visible tabs check for new stories and screenshots every minute. |
 | **Clean captures at 110% zoom** | Runs uBlock Origin Lite (with annoyances rulesets), 1Hosts Xtra ad/tracker blocking on third-party subresources, CMP/cookie-banner suppression, instant top-of-page scroll, and native 110% full-page zoom (`Ctrl+` equivalent) on both Azure Hermes and the Cloudflare backstop. |
 | **Automatic failover, 7-day recycling & sampled RUM** | Active-passive failover from Azure Hermes (`betterhacker-worker-agent.service`, 30s idle poll) to Cloudflare Browser Run. The Worker refreshes the front page every minute and the full Top feed every three minutes, independently of screenshot uploads. Versioned CDN URLs, hourly 7-day TTL pruning, rate-limited on-demand re-rendering (`POST /jobs/request`), Microsoft Clarity pageviews and 5% sampled preview telemetry. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). |
 | **Browser-free PDF previews** | Detects `.pdf` URLs and `application/pdf` responses and renders page 1 directly to WebP via `pdftoppm` or Ghostscript + `ffmpeg` without launching Chromium. |
@@ -95,7 +95,8 @@ BetterHacker supports two deployment modes using the same static Next.js fronten
 | Directory | Purpose |
 | --- | --- |
 | `frontend/` | Next.js 16 + React 19 static export (`output: 'export'`), CSS Modules, `JetBrains Mono` + `Google Sans Flex`. |
-| `agent/` | Playwright capture engine with DNS-pinned SSRF proxy (`public-proxy.ts`), uBOL/1Hosts (`blocker.ts`), PDF & share-card fallbacks (`fallback-card.ts`), and both VM batch (`azure-refresh.ts`) and Worker queue (`index.ts`) runners. |
+| `agent/` | Playwright captures, PDF rendering, and both VM batch (`azure-refresh.ts`) and Worker queue (`index.ts`) runners. |
+| `shared/` | URL keys, fallback cards and capture cleanup. Keep this directory alongside the frontend, agent and Worker when building or deploying. |
 | `backend/` | Cloudflare Worker cron + D1 job queue + R2 storage + metered Browser Rendering backstop. |
 | `deploy/` | Zero-dependency Node 24 static + `/stories.json` + `/api/status` server (`server.mjs`), smoke tests (`smoke.mjs`), and systemd user unit templates. |
 

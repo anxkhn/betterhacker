@@ -14,7 +14,6 @@ import {
 import { clarityEvent, initClarity } from '@/lib/clarity';
 import styles from './page.module.css';
 
-const EMPTY_API_STORIES: HNItem[] = [];
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 
 export default function SavedView() {
@@ -174,8 +173,7 @@ export default function SavedView() {
       ) : (
         <div className={styles.listWrap}>
           <StoryList
-            r2Stories={savedItems}
-            apiStories={EMPTY_API_STORIES}
+            allItems={savedItems}
             loadingMore={false}
             hasMore={false}
             disableReadFilter

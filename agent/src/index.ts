@@ -9,11 +9,14 @@ import { chromium } from 'playwright';
 import { loadHosts } from './blocker.ts';
 import { publicTarget, startPublicProxy } from './public-proxy.ts';
 import { DEFAULT_RENDER, Renderer } from './render.ts';
+import type { StoryHint } from '../../shared/fallback-card.ts';
 
 interface Job {
   urlKey: string;
   url: string;
   attempts: number;
+  cardOnly?: boolean;
+  hint?: StoryHint;
 }
 
 const WORKER_URL = (process.env.WORKER_URL ?? '').replace(/\/+$/, '');
@@ -23,7 +26,6 @@ const CONCURRENCY = Number.parseInt(process.env.CONCURRENCY ?? '4', 10);
 const BUSY_POLL_MS = Number.parseInt(process.env.BUSY_POLL_MS ?? '500', 10);
 const IDLE_POLL_MS = Number.parseInt(process.env.IDLE_POLL_MS ?? '60000', 10);
 const ERROR_BACKOFF_BASE_MS = 5000;
-const BROWSER_IDLE_MS = Number.parseInt(process.env.BROWSER_IDLE_MS ?? '120000', 10);
 const RUN_ONCE = process.argv.includes('--once');
 const managedBrowser = process.env.PLAYWRIGHT_BROWSERS_PATH &&
   !process.env.BETTERHACKER_CHROMIUM_PATH && (process.env.BETTERHACKER_CHROMIUM_CHANNEL ?? 'chromium') === 'chromium'
@@ -136,7 +138,7 @@ async function processJob(job: Job): Promise<void> {
   try {
     const target = publicTarget(job.url);
     const domain = target.hostname.replace(/^www\./i, '');
-    image = await renderer.render(job.url, { url: job.url, domain });
+    image = await renderer.render(job.url, { ...job.hint, url: job.url, domain }, job.cardOnly);
     consecutiveInfraFailures = 0;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -211,7 +213,6 @@ async function main(): Promise<void> {
       if (n > 0) {
         await sleep(BUSY_POLL_MS);
       } else {
-        await renderer.closeIfIdle(BROWSER_IDLE_MS);
         await sleep(IDLE_POLL_MS);
       }
     } catch (err) {

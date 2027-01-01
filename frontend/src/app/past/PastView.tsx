@@ -10,7 +10,6 @@ import styles from './page.module.css';
 
 const HN_LAUNCH_DAY = '2007-02-19';
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
-const EMPTY_R2: HNItem[] = [];
 
 function formatUtcDay(date: Date): string {
   const y = date.getUTCFullYear();
@@ -240,8 +239,7 @@ export default function PastView() {
         </div>
       ) : (
         <StoryList
-          r2Stories={EMPTY_R2}
-          apiStories={stories}
+          allItems={stories}
           onLoadMore={handleLoadMore}
           loadingMore={loadingMore}
           hasMore={hasMore}

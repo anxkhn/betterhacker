@@ -6,13 +6,13 @@ import {
   type FrontendStory,
   type HNFeedType,
 } from './hn-api';
-import { captureUrl, normalizeUrl, r2KeyFor, r2ObjectKey, urlKey } from './url-key';
-import { DEFAULT_CAPTURE, capture, type BrowserRunBinding } from './screenshot';
+import { captureUrl, normalizeUrl, r2KeyFor, r2ObjectKey, urlKey } from '../../shared/url-key';
+import { CAPTURE_RESERVATION_MS, CaptureError, DEFAULT_CAPTURE, capture, type BrowserRunBinding } from './screenshot';
 import {
-  addBudget,
+  reserveBudget,
+  settleBudget,
   claimJobs,
   countAgentShotsSince,
-  enqueue,
   enqueuePriority,
   getBudget,
   getKnownStories,
@@ -37,7 +37,7 @@ import {
   type RumViewport,
   type StoryRow,
 } from './store';
-import type { StoryHint } from '../../agent/src/fallback-card';
+import type { StoryHint } from '../../shared/fallback-card';
 
 export interface RateLimitBinding {
   limit(options: { key: string }): Promise<{ success: boolean }>;
@@ -359,7 +359,7 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
 
     if (!prevRow) report.newStories++;
     else report.refreshed++;
-    if (key && story.url && key !== prevRow?.url_key) {
+    if (key && story.url && (key !== prevRow?.url_key || !prevRow?.status)) {
       pending.set(key, captureUrl(story.url)!);
     }
     inserts.push({
@@ -369,29 +369,48 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
       urlKeyUnchanged: prevRow !== undefined && prevRow.url_key === key,
     });
   }
-  await putStories(env.DB, inserts);
-
-  if (pending.size > 0) {
-    const items = [...pending.entries()].map(([urlKey, url]) => ({ urlKey, url }));
-    await enqueue(env.DB, items);
-    report.enqueued = items.length;
-  }
-  // Reuse the joined lookup for scheduling and publication. Only new URLs
-  // need a second lookup to distinguish a fresh job from a cached repost.
-  const changedIds: number[] = [];
+  const changedIds = new Set<number>();
+  const recover = new Set<string>();
   for (const item of inserts) {
     const row = known.get(item.storyId);
     if (row && item.urlKeyUnchanged) row.payload = JSON.stringify(item.payload);
-    else changedIds.push(item.storyId);
+    else changedIds.add(item.storyId);
   }
-  for (const [id, row] of await getKnownStories(env.DB, changedIds)) known.set(id, row);
+  for (const id of frontOnly ? frontPage : topIds) {
+    const row = known.get(id);
+    if (!row?.url_key || changedIds.has(id)) continue;
+    const retry = row.status === 'dead' && row.attempts === cfg.maxAttempts && (row.next_retry_at ?? 0) <= tickSec;
+    if (row.status && !retry) continue;
+    try {
+      const url = JSON.parse(row.payload)?.url;
+      const target = typeof url === 'string' ? captureUrl(url) : null;
+      if (!target) continue;
+      if (retry && !recover.has(row.url_key)) {
+        pending.set(row.url_key, target);
+        recover.add(row.url_key);
+      } else if (!pending.has(row.url_key)) pending.set(row.url_key, target);
+      changedIds.add(id);
+    } catch { /* Skip malformed cached stories until the next metadata refresh. */ }
+  }
+  report.enqueued = await putStories(env.DB, inserts, pending, cfg.maxAttempts, recover);
+  for (const [id, row] of await getKnownStories(env.DB, [...changedIds])) known.set(id, row);
   await prioritizeTop(env.DB, frontOnly ? frontPage : topIds, known, frontOnly);
   if (frontOnly) {
     // Never replace a missing or corrupt snapshot with a 30-story fragment.
     // The next full sweep will restore it without an extra 500-story read.
     const { cached } = previous;
     if (!Array.isArray(cached) || !cached.length || !cached.every(s => Number.isInteger(s?.id))) return report;
-    await publishFeed(env, 'top', topIds, known, previous.etag, cached);
+    const available = new Set([...known.keys(), ...cached.map(s => s.id)]);
+    const ordered = topIds.filter(id => available.has(id));
+    // A new tail entry has no metadata until the full sweep. Keep the displaced story meanwhile.
+    if (ordered.length < cached.length) {
+      const included = new Set(ordered);
+      for (const story of cached) {
+        if (ordered.length >= cached.length) break;
+        if (!included.has(story.id)) ordered.push(story.id);
+      }
+    }
+    await publishFeed(env, 'top', ordered, known, previous.etag, cached);
     return report;
   }
 
@@ -414,13 +433,14 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
   let remaining = cfg.dailyBrowserMs - spent.browserMs;
 
   let spentThisRun = 0;
-  let capturedThisRun = 0;
-
-  if (remaining > DEFAULT_CAPTURE.timeoutMs) {
-    const stale = await staleJobs(env.DB, waitSec, cfg.backstopPerRun);
+  // Allow six preflight hops and one capture per job after the two HN rankings.
+  const backstopLimit = (env.PLAN ?? 'free').toLowerCase() === 'paid' ? cfg.backstopPerRun
+    : Math.min(cfg.backstopPerRun, Math.floor((50 - 2 - fetchIds.length) / 7));
+  if (remaining >= CAPTURE_RESERVATION_MS && backstopLimit > 0) {
+    const stale = await staleJobs(env.DB, waitSec, backstopLimit);
     let attempted = 0;
     for (const job of stale) {
-      if (remaining <= DEFAULT_CAPTURE.timeoutMs) break;
+      if (remaining < CAPTURE_RESERVATION_MS) break;
 
       const now = nowSec();
       const claimed = await env.DB.prepare(
@@ -428,49 +448,55 @@ export async function runOnce(env: Env, scheduledTimeMs?: number): Promise<RunRe
             SET status = 'claimed', lease_until = ?, claimed_by = 'backstop'
           WHERE url_key = ?
             AND status IN ('pending', 'retry')
-            AND next_retry_at <= ?`
+            AND next_retry_at <= ? RETURNING attempts, url`
       )
         .bind(now + LEASE_SEC, job.urlKey, now)
-        .run();
-      if ((claimed.meta?.changes ?? 0) === 0) continue;
+        .first<{ attempts: number; url: string }>();
+      if (!claimed) continue;
 
       if (attempted > 0) await sleep(cfg.paceMs);
       attempted++;
 
-      const lastChance = job.attempts >= cfg.maxAttempts - 1;
+      if (!await reserveBudget(env.DB, day, CAPTURE_RESERVATION_MS, cfg.dailyBrowserMs)) {
+        await env.DB.prepare(`UPDATE shots SET status = 'pending', claimed_by = NULL, lease_until = 0
+          WHERE url_key = ? AND status = 'claimed' AND claimed_by = 'backstop'`).bind(job.urlKey).run();
+        break;
+      }
+      let billed = CAPTURE_RESERVATION_MS;
+      let captured = false;
       try {
-        const hint = storyHintFromJob(job.url, job.storyPayload);
-        const result = await capture(env.BROWSER, job.url, DEFAULT_CAPTURE, lastChance, hint);
+        const hint = storyHintFromJob(claimed.url, job.storyPayload);
+        const result = await capture(env.BROWSER, claimed.url, DEFAULT_CAPTURE, claimed.attempts > cfg.maxAttempts, hint);
+        billed = result.browserMs;
         await env.SCREENSHOTS.put(r2ObjectKey(r2KeyFor(job.urlKey)), result.body, {
           httpMetadata: SHOT_HTTP_METADATA,
         });
-        await markOk(env.DB, job.urlKey, result.body.byteLength, 'backstop', job.url);
-        remaining -= result.browserMs;
-        spentThisRun += result.browserMs;
-        capturedThisRun++;
+        await markOk(env.DB, job.urlKey, result.body.byteLength, 'backstop', claimed.url);
+        captured = true;
         report.backstopped++;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        // Never overwrite a job an agent already completed while we were rendering.
-        const current = await env.DB.prepare(`SELECT status FROM shots WHERE url_key = ?`)
-          .bind(job.urlKey)
-          .first<{ status: string }>();
-        if (current?.status !== 'ok') {
-          const status = await markFailed(env.DB, job.urlKey, message, cfg.maxAttempts);
-          if (status === 'dead') report.tombstoned++;
+        if (err instanceof CaptureError) {
+          billed = err.browserMs;
+          if (err.throttled) {
+            await env.DB.prepare(`UPDATE shots SET status = 'retry', next_retry_at = ?,
+              claimed_by = NULL, lease_until = 0 WHERE url_key = ? AND claimed_by = 'backstop'`)
+              .bind(nowSec() + 60, job.urlKey).run();
+            break;
+          }
         }
-        // Charge an estimate so failures cannot silently overrun the budget.
-        remaining -= DEFAULT_CAPTURE.timeoutMs;
-        spentThisRun += DEFAULT_CAPTURE.timeoutMs;
+        const status = await markFailed(env.DB, job.urlKey, message, cfg.maxAttempts);
+        if (status === 'dead') report.tombstoned++;
         report.failed++;
         console.error(`backstop failed ${job.url}: ${message}`);
+      } finally {
+        await settleBudget(env.DB, day, billed - CAPTURE_RESERVATION_MS, captured);
+        remaining -= billed;
+        spentThisRun += billed;
       }
     }
   }
 
-  if (spentThisRun > 0) {
-    await addBudget(env.DB, day, spentThisRun, capturedThisRun, 0);
-  }
   report.browserMsUsed = spentThisRun;
   report.browserMsRemaining = Math.max(0, remaining);
 
@@ -550,13 +576,15 @@ async function publishFeed(
     // Both objects normally have the same ETag. On a race or missed write,
     // repair the mirror from the current primary, never from a stale body.
     if (!await bucket.put(mirror, body, options)) {
-      const alias = await bucket.head(mirror);
-      const current = await bucket.get(primary);
-      if (current && current.etag !== alias?.etag) {
-        await bucket.put(mirror, current.body, {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const alias = await bucket.head(mirror);
+        const current = await bucket.get(primary);
+        if (!current || current.etag === alias?.etag) break;
+        const repaired = await bucket.put(mirror, current.body, {
           httpMetadata: FEED_HTTP_METADATA,
           onlyIf: alias ? { etagMatches: alias.etag } : new Headers({ 'If-None-Match': '*' }),
         });
+        if (repaired) break;
       }
     }
   } else {
@@ -889,10 +917,12 @@ export default {
           const agent = typeof body.agent === 'string' && body.agent ? body.agent.slice(0, 64) : 'unknown';
           const rawMax = typeof body.max === 'number' && Number.isInteger(body.max) ? body.max : 4;
           const max = Math.min(Math.max(1, rawMax), MAX_CLAIM);
-          const jobs = await claimJobs(env.DB, agent, max, LEASE_SEC);
+          const cfg = tuning(env);
+          const claimed = await claimJobs(env.DB, agent, max, LEASE_SEC, cfg.maxAttempts);
+          const jobs = claimed.map(({ storyPayload, ...job }) => job.attempts > cfg.maxAttempts
+            ? { ...job, cardOnly: true, hint: storyHintFromJob(job.url, storyPayload) } : job);
           // Stamped even on an empty queue: an idle poll keeps the backstop down,
           // while throttling D1 writes to half of AGENT_ALIVE_SEC.
-          const cfg = tuning(env);
           const heartbeatIntervalSec = Math.max(10, Math.min(60, Math.floor(cfg.agentAliveSec / 2)));
           await touchAgent(env.DB, agent, jobs.length, heartbeatIntervalSec);
           return Response.json({ jobs, leaseSeconds: LEASE_SEC }, { headers: SEC_HEADERS });

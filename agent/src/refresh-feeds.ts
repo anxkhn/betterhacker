@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { extractDomain } from './fallback-card.ts';
+import { extractDomain } from '../../shared/fallback-card.ts';
 
 export const HN_FEEDS = ['top', 'new', 'best', 'ask', 'show', 'jobs'] as const;
 export type FeedName = (typeof HN_FEEDS)[number];

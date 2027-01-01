@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import * as store from '../src/store.ts';
-import * as urls from '../src/url-key.ts';
+import * as urls from '../../shared/url-key.ts';
 
 test('capture the submitted host and slash without changing the shared cache key', () => {
   const link = 'https://www.example.org/story/?utm_source=hn&id=4#replies';
@@ -18,16 +18,28 @@ function fixture() {
   db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
   const queries: string[] = [];
   const d1 = {
+    batch(statements: { run: () => unknown }[]) {
+      db.exec('BEGIN');
+      try {
+        const results = statements.map(stmt => stmt.run());
+        db.exec('COMMIT');
+        return results;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
     prepare(sql: string) {
       const stmt = db.prepare(sql);
       const bind = (...args: (string | number)[]) => ({
+        first: () => stmt.get(...args),
         all: () => {
           queries.push(sql);
           return { results: stmt.all(...args) };
         },
         run: () => {
           queries.push(sql);
-          return stmt.run(...args);
+          return { meta: stmt.run(...args) };
         },
       });
       return { bind, ...bind() };
@@ -35,6 +47,54 @@ function fixture() {
   } as unknown as D1Database;
   return { db, d1, queries };
 }
+
+test('an interrupted queue insert cannot strand a story; recovery is bounded and keeps the corrected URL', async t => {
+  const { db, d1 } = fixture();
+  t.after(() => db.close());
+  const row = { storyId: 1, urlKey: 'key', payload: { title: 'Example' } };
+  const jobs = new Map([['key', 'https://www.example.org/story/']]);
+  db.exec(`CREATE TRIGGER fail_insert BEFORE INSERT ON shots BEGIN SELECT raise(ABORT,'interrupted'); END`);
+  await assert.rejects(store.putStories(d1, [row], jobs, 3), /interrupted/);
+  assert.equal((await store.getKnownStories(d1, [1])).size, 0);
+  db.exec('DROP TRIGGER fail_insert');
+  assert.equal(await store.putStories(d1, [row], jobs, 3), 1);
+  db.exec(`UPDATE shots SET attempts = 2, url = 'https://example.org/story'`);
+  assert.equal(await store.markFailed(d1, 'key', 'timeout', 3), 'dead');
+  const recover = new Set(['key']);
+  assert.equal(await store.putStories(d1, [], jobs, 3, recover), 0);
+  db.exec('UPDATE shots SET next_retry_at = 0');
+  assert.equal(await store.putStories(d1, [], jobs, 3), 0, 'a secondary repost cannot revive a dead job');
+  assert.equal(await store.putStories(d1, [], jobs, 3, recover), 1);
+  const [retry] = await store.claimJobs(d1, 'agent', 1, 120);
+  assert.equal(retry.url, jobs.get('key'));
+  assert.equal(retry.attempts, 3);
+  assert.equal(await store.markFailed(d1, 'key', 'timeout', 3), 'retry');
+  const [card] = await store.claimJobs(d1, 'agent', 1, 120);
+  assert.equal(card.attempts, 4);
+  assert.deepEqual(JSON.parse(card.storyPayload!), row.payload);
+  assert.equal(await store.markFailed(d1, 'key', 'card failed', 3), 'dead');
+  assert.equal(await store.putStories(d1, [], jobs, 3, recover), 0);
+});
+
+test('overlapping captures cannot spend the same reservation and unused time is released', async t => {
+  const { db, d1 } = fixture();
+  t.after(() => db.close());
+  const day = store.utcDay();
+  const reserve = () => store.reserveBudget(d1, day, 15000, 20000);
+  assert.deepEqual(await Promise.all([reserve(), reserve()]), [true, false]);
+  await store.settleBudget(d1, day, -12000, false);
+  assert.equal(await reserve(), true);
+  await store.settleBudget(d1, day, -7000, true);
+  assert.deepEqual(await store.getBudget(d1, day), { browserMs: 11000, shots: 1 });
+});
+
+test('story pruning only deletes the oldest rows with deterministic ties', async t => {
+  const { db, d1 } = fixture();
+  t.after(() => db.close());
+  db.exec(`INSERT INTO stories VALUES (1,NULL,'{}',2),(2,NULL,'{}',2),(3,NULL,'{}',1)`);
+  assert.equal(await store.pruneStories(d1, 1), 2);
+  assert.deepEqual([...(await store.getKnownStories(d1, [1,2,3])).keys()], [2]);
+});
 
 test('one lookup per 100 stories includes captures; an idle queue never re-reads the rankings', async (t) => {
   const { db, d1, queries } = fixture();

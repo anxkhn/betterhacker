@@ -13,8 +13,7 @@ import {
   isTwitterUrl,
   parseTwitterOEmbed,
   renderFallbackCardHtml,
-  renderPdfViewerHtml,
-} from './fallback-card.ts';
+} from '../../shared/fallback-card.ts';
 
 test('escapeHtml and decodeHtmlEntities handle special characters safely', () => {
   assert.equal(
@@ -216,7 +215,7 @@ test('classifyDocument catches Cloudflare/science.org, PerimeterX, Anubis, X.com
   );
 });
 
-test('fallback share card and PDF viewer HTML escape all user content cleanly', () => {
+test('fallback share cards escape user content', () => {
   assert.equal(RENDERER_VERSION, 5);
 
   const blockedData = buildFallbackCardData(
@@ -257,12 +256,4 @@ test('fallback share card and PDF viewer HTML escape all user content cleanly', 
   );
   assert.match(pdfCardHtml, /PDF DOCUMENT/);
   assert.match(pdfCardHtml, /arxiv\.org/);
-
-  const pdfViewerHtml = renderPdfViewerHtml('iVBORw0KGgo=', {
-    url: 'https://arxiv.org/pdf/2401.12345',
-    title: 'Paper <Title>',
-  });
-  assert.match(pdfViewerHtml, /data:image\/png;base64,iVBORw0KGgo=/);
-  assert.match(pdfViewerHtml, /Paper &lt;Title&gt;/);
-  assert.match(pdfViewerHtml, /arxiv\.org/);
 });

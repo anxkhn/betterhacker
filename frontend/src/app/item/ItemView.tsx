@@ -8,6 +8,7 @@ import {
   type HNComment,
   type HNItemDetail,
   formatDate,
+  getCommentPage,
   getItemDetail,
   timeAgo,
 } from '@/hn-api';
@@ -42,7 +43,37 @@ function sortComments(comments: HNComment[], mode: CommentSort): HNComment[] {
     .map((c) => ({ ...c, children: sortComments(c.children, mode) }));
 }
 
+type AppendReplies = (parent: number, page: Awaited<ReturnType<typeof getCommentPage>>) => void;
+
+function MoreReplies({ parent, ids, append }: { parent: number; ids: number[]; append: AppendReplies }) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  async function load() {
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    try {
+      const page = await getCommentPage(ids, controller.signal);
+      if (controller.signal.aborted) return;
+      setFailed(page.remaining.length === ids.length);
+      append(parent, page);
+    } catch {
+      if (!controller.signal.aborted) setFailed(true);
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  return (
+    <button type="button" className={styles.commentNavBtn} onClick={load} disabled={busy}>
+      {busy ? 'Loading...' : failed ? 'Retry replies' : `Load replies (${ids.length})`}
+    </button>
+  );
+}
+
 interface CommentNodeProps {
+  append: AppendReplies;
   comment: HNComment;
   depth: number;
   rootId: number;
@@ -57,6 +88,7 @@ interface CommentNodeProps {
 }
 
 function CommentNode({
+  append,
   comment,
   depth,
   rootId,
@@ -205,6 +237,7 @@ function CommentNode({
                 {comment.children.map((child, idx) => (
                   <CommentNode
                     key={child.id}
+                    append={append}
                     comment={child}
                     depth={depth + 1}
                     rootId={rootId}
@@ -224,6 +257,7 @@ function CommentNode({
                 ))}
               </div>
             )}
+            {!!comment.replyIds?.length && <MoreReplies parent={comment.id} ids={comment.replyIds} append={append} />}
           </div>
         </div>
       )}
@@ -413,6 +447,17 @@ export default function ItemView() {
       }
       return next;
     });
+  }, []);
+
+  const appendReplies = useCallback<AppendReplies>((parent, page) => {
+    function append<T extends HNItemDetail | HNComment>(node: T): T {
+      if (node.id === parent) {
+        return { ...node, children: [...node.children, ...page.comments], replyIds: page.remaining };
+      }
+      if (!node.children.length) return node;
+      return { ...node, children: node.children.map(append) };
+    }
+    setItem(current => current && append(current));
   }, []);
 
   const sortedChildren = useMemo(
@@ -713,12 +758,13 @@ export default function ItemView() {
         </div>
 
         {sortedChildren.length === 0 ? (
-          <div className={styles.emptyComments}>No comments yet.</div>
+          <div className={styles.emptyComments}>{item.commentsCount ? 'Comments unavailable right now.' : 'No comments yet.'}</div>
         ) : (
           <div className={styles.commentList}>
             {sortedChildren.map((comment, idx) => (
               <CommentNode
                 key={comment.id}
+                append={appendReplies}
                 comment={comment}
                 depth={0}
                 rootId={comment.id}
@@ -738,6 +784,7 @@ export default function ItemView() {
             ))}
           </div>
         )}
+        {!!item.replyIds?.length && <MoreReplies parent={item.id} ids={item.replyIds} append={appendReplies} />}
       </section>
 
       {sortedChildren.length >= 3 && (

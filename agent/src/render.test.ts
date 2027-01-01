@@ -22,8 +22,16 @@ test('real local captures preserve articles, settle fonts and images, reject wal
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160"><rect width="320" height="160" fill="blue"/></svg>';
   const sockets = new Set<import('node:net').Socket>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
+  let pdfRequests = 0;
+  let cardRequests = 0;
   const server = createServer((req, res) => {
     const path = req.url!;
+    if (path === '/missing.pdf') {
+      pdfRequests++;
+      res.writeHead(404).end();
+      return;
+    }
+    if (path === '/card') cardRequests++;
     if (path === '/image.svg' || path === '/font.ttf') {
       res.setHeader('Content-Type', path.endsWith('.svg') ? 'image/svg+xml' : 'font/ttf');
       const timer = setTimeout(() => { timers.delete(timer); res.end(path.endsWith('.svg') ? svg : font); }, 400);
@@ -93,6 +101,15 @@ test('real local captures preserve articles, settle fonts and images, reject wal
       assert.equal(image.toString('ascii', 12, 16), 'VP8X');
       assert.equal(image.readUIntLE(24, 3) + 1, 1280);
       assert.equal(image.readUIntLE(27, 3) + 1, 720);
+    });
+    await t.test('a failed PDF downloads once and a metadata card never navigates to the target', async () => {
+      const pdf = await renderer.render(`${origin}/missing.pdf`);
+      assert.equal(pdf.toString('ascii', 8, 12), 'WEBP');
+      assert.equal(pdfRequests, 1);
+      const url = `${origin}/card`;
+      const card = await renderer.render(url, { url, title: 'Example story' }, true);
+      assert.equal(card.toString('ascii', 8, 12), 'WEBP');
+      assert.equal(cardRequests, 0);
     });
     await t.test('error responses never become successful captures', async () => {
       for (const status of [401, 403, 404, 429, 500, 503]) {

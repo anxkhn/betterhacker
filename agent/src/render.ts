@@ -19,8 +19,9 @@ import {
   type CaptureErrorCode,
   type DocumentState,
   type StoryHint,
-} from './fallback-card.ts';
+} from '../../shared/fallback-card.ts';
 import { publicTarget, resolvePublic } from './public-proxy.ts';
+import { CHROME_UA, FALLBACK_HTTP_STATUSES, REJECT_RESOURCE_TYPES, prepareDocument, cleanupSelectors } from '../../shared/capture-cleanup.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -38,8 +39,6 @@ export {
 const PDF_MAX_BYTES = 15 * 1024 * 1024;
 const PDF_FETCH_TIMEOUT_MS = 12_000;
 const PDFTOPPM_TIMEOUT_MS = 10_000;
-const FALLBACK_HTTP_STATUSES = new Set([403, 429, 503]);
-
 export class CaptureError extends Error {
   readonly code: CaptureErrorCode;
   readonly status?: number;
@@ -117,7 +116,7 @@ async function fetchPdfBytes(rawUrl: string, publicOnly: boolean): Promise<Buffe
       redirect: 'manual',
       signal: deadline,
       headers: {
-        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+        'User-Agent': CHROME_UA,
         Accept: 'application/pdf,*/*;q=0.8',
       },
     });
@@ -208,174 +207,10 @@ async function renderPdfPageOneWebp(pdfBytes: Buffer, quality: number): Promise<
   }
 }
 
-const KNOWN_CMP_SELECTOR = [
-  '#onetrust-consent-sdk',
-  '#onetrust-banner-sdk',
-  '.onetrust-pc-dark-filter',
-  '#CybotCookiebotDialog',
-  '#CybotCookiebotDialogBodyUnderlay',
-  '#didomi-host',
-  '#didomi-notice',
-  '#didomi-popup',
-  '.didomi-popup-container',
-  '.qc-cmp2-container',
-  '#truste-consent-track',
-  '.truste_overlay',
-  '.truste_box_overlay',
-  '#usercentrics-root',
-  '.cky-consent-container',
-  '.cky-overlay',
-  '.osano-cm-window',
-  '.osano-cm-dialog',
-  '.klaro',
-  '.cmplz-cookiebanner',
-  '#sp_message_container_',
-  '[id^="sp_message_container"]',
-  '#cookie-law-info-bar',
-  '.fc-consent-root',
-  '.fc-dialog-overlay',
-  '.evidon-banner',
-  '#consent_blackbar',
-  '[data-testid="cookie-policy-dialog"]',
-  '.cc-window',
-  '#cookie-banner',
-  '#cookie-consent-banner',
-].join(', ');
-
-const KNOWN_ARIA_CONSENT_SELECTOR = [
-  '[aria-label*="cookie" i]',
-  '[aria-label*="consent" i]',
-].join(', ');
-
 /** Narrow, visual-only consent cleanup. No clicks, cookies or page reconstruction. */
 export async function prepareCapture(page: Page, settleMs: number): Promise<void> {
   await page.waitForTimeout(settleMs);
-  await page.evaluate(async ({ knownCmp, knownAria }: { knownCmp: string; knownAria: string }) => {
-    const win = globalThis as any;
-    const doc = win.document;
-    const skipTags = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'BR', 'HR', 'PATH', 'G', 'DEFS', 'SYMBOL', 'USE', 'OPTION']);
-    const consentRe = /\b(cookies?|cookie\s+(settings|policy|preferences|notice)|consent|gdpr|ccpa|your\s+privacy|privacy\s+(policy|preferences|settings|choices|notice)|accept\s+all|reject\s+all|manage\s+preferences)\b/i;
-    const newsletterRe = /\b(newsletter|sign\s+up\s+for|subscribe\s+to|join\s+our\s+(newsletter|mailing\s+list)|enter\s+your\s+email)\b/i;
-    const dialogNewsletterRe = /\b(newsletter|subscribe|sign\s+up)\b/i;
-    const rgbaRe = /^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)$/i;
-
-    const isProtected = (el: any) =>
-      !el || el.matches('html, body, main, article') || Boolean(el.querySelector('body, main, article'));
-    const isHidden = (css: any) => css.display === 'none' || css.visibility === 'hidden';
-
-    let anyPopupHidden = false;
-
-    const hideConsent = () => {
-      for (const el of doc.querySelectorAll(knownCmp)) {
-        if (isProtected(el)) continue;
-        if (!isHidden(win.getComputedStyle(el))) {
-          el.style.setProperty('display', 'none', 'important');
-          anyPopupHidden = true;
-        }
-      }
-
-      for (const el of doc.querySelectorAll(knownAria)) {
-        if (isProtected(el)) continue;
-        const css = win.getComputedStyle(el);
-        if (isHidden(css)) continue;
-        const overlay =
-          css.position === 'fixed' ||
-          css.position === 'sticky' ||
-          el.matches('dialog, [role="dialog"], [role="banner"], [aria-modal="true"]');
-        if (overlay) {
-          el.style.setProperty('display', 'none', 'important');
-          anyPopupHidden = true;
-        }
-      }
-
-      for (const el of doc.querySelectorAll('body *')) {
-        if (skipTags.has(el.tagName) || isProtected(el)) continue;
-        const css = win.getComputedStyle(el);
-        if (isHidden(css)) continue;
-        const isDialog = el.matches('dialog, [role="dialog"], [aria-modal="true"]');
-        const isFixedOrSticky = css.position === 'fixed' || css.position === 'sticky';
-        const z = Number.parseInt(css.zIndex, 10);
-        const hasHighZ = Number.isFinite(z) && z >= 10;
-        if (!isDialog && !(isFixedOrSticky && (hasHighZ || el.matches('[role="banner"]')))) continue;
-
-        const box = el.getBoundingClientRect();
-        if (box.width <= 0 || box.height <= 0) continue;
-        const labelledBy = el.getAttribute('aria-labelledby');
-        const label = `${el.getAttribute('aria-label') ?? ''} ${labelledBy ? (doc.getElementById(labelledBy)?.textContent ?? '') : ''} ${el.innerText ?? ''}`.trim();
-        if (!label || (!isDialog && label.length > 2500)) continue;
-
-        const isNavHeader = !isDialog && el.matches('header, nav');
-        const matchesConsent = consentRe.test(label);
-        const matchesNewsletter = isDialog
-          ? dialogNewsletterRe.test(label)
-          : !isNavHeader && newsletterRe.test(label);
-
-        if (matchesConsent || matchesNewsletter) {
-          el.style.setProperty('display', 'none', 'important');
-          anyPopupHidden = true;
-        }
-      }
-
-      if (anyPopupHidden) {
-        for (const el of doc.querySelectorAll('body *')) {
-          if (skipTags.has(el.tagName) || isProtected(el)) continue;
-          const css = win.getComputedStyle(el);
-          if (isHidden(css) || css.position !== 'fixed') continue;
-          const z = Number.parseInt(css.zIndex, 10);
-          if (!Number.isFinite(z) || z < 10) continue;
-          const box = el.getBoundingClientRect();
-          const coversViewport =
-            box.width >= win.innerWidth * 0.9 &&
-            box.height >= win.innerHeight * 0.9 &&
-            box.left <= 10 &&
-            box.top <= 10;
-          if (!coversViewport) continue;
-          const bgMatch = rgbaRe.exec(css.backgroundColor ?? '');
-          const bgAlpha = bgMatch ? Number.parseFloat(bgMatch[1]) : 0;
-          const opacity = Number.parseFloat(css.opacity ?? '1');
-          const isTranslucentBg =
-            (bgAlpha > 0 && bgAlpha < 1) ||
-            (Boolean(css.backgroundColor) &&
-              css.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
-              css.backgroundColor !== 'transparent' &&
-              Number.isFinite(opacity) &&
-              opacity > 0 &&
-              opacity < 1);
-          if (!isTranslucentBg || (el.innerText ?? '').trim().length > 0) continue;
-          el.style.setProperty('display', 'none', 'important');
-        }
-
-        for (const root of [doc.documentElement, doc.body]) {
-          if (!root) continue;
-          const rootCss = win.getComputedStyle(root);
-          if (rootCss.overflow === 'hidden' || rootCss.overflowY === 'hidden') {
-            root.style.setProperty('overflow', 'visible', 'important');
-            root.style.setProperty('overflow-y', 'visible', 'important');
-          }
-        }
-      }
-    };
-    hideConsent();
-    win.scrollTo({ top: Math.min(720, win.innerHeight), left: 0, behavior: 'instant' });
-    await new Promise((resolve) => win.setTimeout(resolve, 150));
-    win.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-    hideConsent();
-    const bounded = (promise: Promise<unknown>, ms: number) => Promise.race([
-      promise.catch(() => undefined), new Promise((resolve) => win.setTimeout(resolve, ms)),
-    ]);
-    const images = [...doc.images].filter((img: any) => {
-      const box = img.getBoundingClientRect();
-      return box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < win.innerHeight && box.right > 0 && box.left < win.innerWidth;
-    });
-    for (const img of images) img.loading = 'eager';
-    await Promise.all([
-      bounded(doc.fonts.ready, 1_500),
-      bounded(Promise.all(images.map((img: any) => img.decode().catch(() => undefined))), 2_000),
-    ]);
-    hideConsent();
-    win.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-    await new Promise((resolve) => win.requestAnimationFrame(() => resolve(undefined)));
-  }, { knownCmp: KNOWN_CMP_SELECTOR, knownAria: KNOWN_ARIA_CONSENT_SELECTOR });
+  await page.evaluate(prepareDocument, cleanupSelectors);
 }
 
 export interface RenderConfig {
@@ -410,8 +245,6 @@ export const DEFAULT_RENDER: RenderConfig = {
   channel: 'chromium',
 };
 
-/** Never affects an above-the-fold screenshot. */
-const BLOCKED_TYPES = new Set(['media', 'websocket', 'eventsource', 'manifest']);
 
 /** Each extension-enabled capture owns an ephemeral profile. Limit Chrome memory use. */
 export class Renderer {
@@ -421,7 +254,6 @@ export class Renderer {
   #active = 0;
   #waiting: (() => void)[] = [];
   #closed = false;
-  #lastUsed = Date.now();
   // A plain field rather than a constructor parameter property: Node's
   // --experimental-strip-types runs in strip-only mode and cannot desugar
   // parameter properties, which is what lets this agent run without a build.
@@ -455,11 +287,6 @@ export class Renderer {
       }
     }
     tracked.clear();
-  }
-
-  /** Idle Chrome is a real battery draw on a laptop; relaunch costs ~1s. */
-  async closeIfIdle(idleMs: number): Promise<boolean> {
-    return this.#active === 0 && Date.now() - this.#lastUsed >= idleMs;
   }
 
   async close(): Promise<void> {
@@ -518,8 +345,7 @@ export class Renderer {
     return await this.#captureHtml(context, renderFallbackCardHtml(cardData));
   }
 
-  async render(url: string, hint?: StoryHint): Promise<Buffer> {
-    this.#lastUsed = Date.now();
+  async render(url: string, hint?: StoryHint, cardOnly = false): Promise<Buffer> {
     const maxConcurrent = Math.max(1, this.#cfg.maxConcurrent ?? 2);
     while (this.#active >= maxConcurrent && !this.#closed) {
       await new Promise<void>((resolve) => this.#waiting.push(resolve));
@@ -538,7 +364,7 @@ export class Renderer {
         // Invalid URLs fail downstream during navigation.
       }
       const directPdf = isPdfUrl(url);
-      if (directPdf) {
+      if (directPdf && !cardOnly) {
         try {
           const pdfBytes = await fetchPdfBytes(url, Boolean(this.#cfg.publicOnly));
           return await renderPdfPageOneWebp(pdfBytes, this.#cfg.quality);
@@ -546,8 +372,9 @@ export class Renderer {
           // Fall back to Chromium card only if direct PDF rendering fails.
         }
       }
-      const wantBlocker = !directPdf && (this.#cfg.useBlocker ?? true);
-      const requireBlocker = !directPdf && (this.#cfg.requireBlocker ?? false);
+      const localCard = directPdf || cardOnly;
+      const wantBlocker = !localCard && (this.#cfg.useBlocker ?? true);
+      const requireBlocker = !localCard && (this.#cfg.requireBlocker ?? false);
       let hosts = new Set<string>();
       let hasUbol = false;
       if (wantBlocker) {
@@ -569,14 +396,13 @@ export class Renderer {
         proxy: this.#cfg.proxy,
         timeout: 10_000,
         args: [
-          `--disable-extensions-except=${extensions}`,
-          `--load-extension=${extensions}`,
+          ...(localCard ? [] : [`--disable-extensions-except=${extensions}`, `--load-extension=${extensions}`]),
           '--disable-blink-features=AutomationControlled',
           '--disable-dev-shm-usage', '--no-first-run', '--no-default-browser-check',
           ...(this.#cfg.proxy ? ['--proxy-bypass-list=<-loopback>', '--disable-quic',
             '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] : []),
         ],
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+        userAgent: CHROME_UA,
         locale: 'en-US',
         extraHTTPHeaders: { 'Accept-Language': 'en-US,en;q=0.9' },
         viewport: { width: this.#cfg.width, height: this.#cfg.height },
@@ -584,9 +410,6 @@ export class Renderer {
         ignoreHTTPSErrors: true,
         reducedMotion: 'reduce',
         serviceWorkers: 'block',
-      });
-      await context.addInitScript(() => {
-        Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
       });
       this.#contexts.add(context);
       if (this.#closed) throw new CaptureError('capture_failed', 'Renderer closed');
@@ -604,6 +427,13 @@ export class Renderer {
           void context?.close().catch(() => undefined);
         }, this.#cfg.captureTimeoutMs);
       }
+      if (localCard) {
+        const data = buildFallbackCardData(hint ?? { url }, directPdf ? { kind: 'pdf' } : { kind: 'blocked' });
+        return await this.#captureHtml(context, renderFallbackCardHtml(data));
+      }
+      await context.addInitScript(() => {
+        Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+      });
       if (this.#cfg.publicOnly) await context.routeWebSocket('**/*', (socket) => socket.close());
 
       await context.route('**/*', (route) => {
@@ -625,13 +455,9 @@ export class Renderer {
         if (!isNavigation && hosts.size && target.hostname && blocksHostname(hosts, target.hostname)) {
           return route.abort('blockedbyclient');
         }
-        if (BLOCKED_TYPES.has(route.request().resourceType())) return route.abort();
+        if (REJECT_RESOURCE_TYPES.includes(route.request().resourceType())) return route.abort();
         return route.continue();
       });
-
-      if (directPdf) {
-        return await this.#renderPdf(context, url, hint);
-      }
 
       const page = await context.newPage();
       let status: number | undefined;

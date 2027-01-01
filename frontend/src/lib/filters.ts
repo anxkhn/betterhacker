@@ -7,6 +7,7 @@ export interface FeedFiltersSnapshot {
   hiddenCount: number;
   mutedDomains: readonly string[];
   mutedKeywords: readonly string[];
+  keywordPatterns: readonly RegExp[];
 }
 
 interface StoredFilters {
@@ -31,6 +32,7 @@ const EMPTY_SNAPSHOT: FeedFiltersSnapshot = {
   hiddenCount: 0,
   mutedDomains: [],
   mutedKeywords: [],
+  keywordPatterns: [],
 };
 
 let cachedPersistedRaw: string | null | undefined = undefined;
@@ -67,13 +69,13 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function matchesKeyword(titleLower: string, kw: string): boolean {
+function keywordPattern(kw: string): RegExp {
   // Use word boundaries for alphanumeric keywords so short terms like "ai"
   // do not match inside "email", "rails", or "main".
   if (/^[a-z0-9][a-z0-9\s-]*[a-z0-9]$/.test(kw) || /^[a-z0-9]$/.test(kw)) {
-    return new RegExp(`\\b${escapeRegExp(kw)}\\b`, 'i').test(titleLower);
+    return new RegExp(`\\b${escapeRegExp(kw)}\\b`);
   }
-  return titleLower.includes(kw);
+  return new RegExp(escapeRegExp(kw));
 }
 
 function toSnapshot(stored: StoredFilters): FeedFiltersSnapshot {
@@ -82,6 +84,7 @@ function toSnapshot(stored: StoredFilters): FeedFiltersSnapshot {
     hiddenCount: stored.hiddenIds.length,
     mutedDomains: stored.mutedDomains,
     mutedKeywords: stored.mutedKeywords,
+    keywordPatterns: stored.mutedKeywords.map(keywordPattern),
   };
 }
 
@@ -293,8 +296,8 @@ export function isStoryFilteredOut(
 
   if (filters.mutedKeywords.length > 0) {
     const titleLower = item.title.toLowerCase();
-    for (const kw of filters.mutedKeywords) {
-      if (matchesKeyword(titleLower, kw)) {
+    for (const pattern of filters.keywordPatterns) {
+      if (pattern.test(titleLower)) {
         return true;
       }
     }

@@ -11,6 +11,8 @@ export interface StoryRow {
   payload: string;
   seen_at: number;
   status: ShotStatus | null;
+  attempts: number | null;
+  next_retry_at: number | null;
   priority: number | null;
   captured_at: number | null;
   source: 'agent' | 'backstop' | null;
@@ -54,7 +56,7 @@ export async function getKnownStories(
     const { results } = await db
       .prepare(
         `SELECT s.story_id, s.url_key, s.payload, s.seen_at,
-                q.status, q.priority, q.captured_at, q.source
+                q.status, q.priority, q.captured_at, q.source, q.attempts, q.next_retry_at
            FROM stories s LEFT JOIN shots q ON q.url_key = s.url_key
           WHERE s.story_id IN (${placeholders})`
       )
@@ -67,62 +69,54 @@ export async function getKnownStories(
 
 export async function putStories(
   db: D1Database,
-  rows: { storyId: number; urlKey: string | null; payload: unknown; urlKeyUnchanged?: boolean }[]
-): Promise<void> {
-  if (rows.length === 0) return;
+  rows: { storyId: number; urlKey: string | null; payload: unknown; urlKeyUnchanged?: boolean }[],
+  pending: Map<string, string>,
+  maxAttempts: number,
+  recover: Set<string> = new Set()
+): Promise<number> {
+  if (!rows.length && !pending.size) return 0;
   const now = nowSec();
   // Omitting url_key from UPDATE avoids rewriting idx_stories_url in SQLite,
   // cutting each unchanged-key refresh from 2 rows_written to 1.
-  const updateSameKeyStmt = db.prepare(
-    `UPDATE stories SET payload = ?, seen_at = ? WHERE story_id = ?`
-  );
-  const upsertStmt = db.prepare(
+  const statements: D1PreparedStatement[] = [];
+  const updates = rows.filter(r => r.urlKeyUnchanged);
+  if (updates.length) statements.push(db.prepare(
+    `UPDATE stories SET payload = item.value, seen_at = ? FROM json_each(?) AS item
+     WHERE stories.story_id = CAST(item.key AS INTEGER)`
+  ).bind(now, JSON.stringify(Object.fromEntries(updates.map(r => [r.storyId, r.payload])))));
+  const inserts = rows.filter(r => !r.urlKeyUnchanged);
+  if (inserts.length) statements.push(db.prepare(
     `INSERT INTO stories (story_id, url_key, payload, seen_at)
-     VALUES (?, ?, ?, ?)
+     SELECT json_extract(value, '$.storyId'), json_extract(value, '$.urlKey'),
+            json_extract(value, '$.payload'), ? FROM json_each(?) WHERE true
      ON CONFLICT(story_id) DO UPDATE SET
        url_key = excluded.url_key,
        payload = excluded.payload,
        seen_at = excluded.seen_at`
-  );
-  await db.batch(
-    rows.map((r) =>
-      r.urlKeyUnchanged
-        ? updateSameKeyStmt.bind(JSON.stringify(r.payload), now, r.storyId)
-        : upsertStmt.bind(r.storyId, r.urlKey, JSON.stringify(r.payload), now)
-    )
-  );
+  ).bind(now, JSON.stringify(inserts)));
+  if (pending.size) statements.push(db.prepare(
+    `INSERT INTO shots (url_key, url, status, enqueued_at)
+     SELECT key, value, 'pending', ? FROM json_each(?) WHERE true
+     ON CONFLICT(url_key) DO UPDATE SET url = excluded.url, status = 'pending',
+       enqueued_at = excluded.enqueued_at, next_retry_at = 0
+     WHERE shots.status = 'dead' AND shots.attempts = ? AND shots.next_retry_at <= ?
+       AND shots.url_key IN (SELECT value FROM json_each(?))`
+  ).bind(now, JSON.stringify(Object.fromEntries(pending)), maxAttempts, now, JSON.stringify([...recover])));
+  const results = await db.batch(statements);
+  return pending.size ? results.at(-1)?.meta.changes ?? 0 : 0;
 }
 
 /** Keep the table bounded so stories lookups stay cheap. */
 export async function pruneStories(db: D1Database, keep: number): Promise<number> {
   const res = await db
     .prepare(
-      `DELETE FROM stories WHERE story_id NOT IN (
-         SELECT story_id FROM stories ORDER BY seen_at DESC LIMIT ?
+      `DELETE FROM stories WHERE story_id IN (
+         SELECT story_id FROM stories ORDER BY seen_at DESC, story_id DESC LIMIT -1 OFFSET ?
        )`
     )
     .bind(keep)
     .run();
   return res.meta?.changes ?? 0;
-}
-
-/* -------------------------------------------------------------------------- */
-/* Queue                                                                       */
-/* -------------------------------------------------------------------------- */
-
-/** DO NOTHING on conflict: never reset an 'ok' row or resurrect a 'dead' one. */
-export async function enqueue(
-  db: D1Database,
-  items: { urlKey: string; url: string }[]
-): Promise<void> {
-  if (items.length === 0) return;
-  const now = nowSec();
-  const stmt = db.prepare(
-    `INSERT INTO shots (url_key, url, status, enqueued_at, next_retry_at)
-     VALUES (?, ?, 'pending', ?, 0)
-     ON CONFLICT(url_key) DO NOTHING`
-  );
-  await db.batch(items.map((i) => stmt.bind(i.urlKey, i.url, now)));
 }
 
 /** Derive tiers from the feed lookup. Only touch the queue for actual rank changes. */
@@ -163,7 +157,8 @@ export async function claimJobs(
   db: D1Database,
   agentId: string,
   max: number,
-  leaseSec: number
+  leaseSec: number,
+  maxAttempts = 3
 ): Promise<Job[]> {
   const now = nowSec();
   const { results } = await db
@@ -177,15 +172,18 @@ export async function claimJobs(
           ORDER BY priority DESC, enqueued_at ASC
           LIMIT ?
        )
-       RETURNING url_key, url, attempts`
+       RETURNING url_key, url, attempts,
+         CASE WHEN attempts > ? THEN (SELECT payload FROM stories WHERE stories.url_key = shots.url_key
+           ORDER BY seen_at DESC LIMIT 1) END AS story_payload`
     )
-    .bind(now + leaseSec, agentId, now, max)
-    .all<{ url_key: string; url: string; attempts: number }>();
+    .bind(now + leaseSec, agentId, now, max, maxAttempts)
+    .all<{ url_key: string; url: string; attempts: number; story_payload: string | null }>();
 
   return (results ?? []).map((r) => ({
     urlKey: r.url_key,
     url: r.url,
     attempts: r.attempts,
+    storyPayload: r.story_payload,
   }));
 }
 
@@ -294,10 +292,11 @@ export async function markFailed(
   if (prev?.status === 'ok') return 'ok';
 
   const attempts = (prev?.attempts ?? 0) + 1;
-  const dead = attempts >= maxAttempts;
+  // Top stories get one delayed retry, then a metadata card. A failed card is terminal.
+  const dead = attempts === maxAttempts || attempts > maxAttempts + 1;
   const status: ShotStatus = dead ? 'dead' : 'retry';
-  // 5m, 20m, 80m, 320m ... capped at 24h.
-  const backoff = dead ? 0 : Math.min(300 * 4 ** (attempts - 1), 86_400);
+  const backoff = attempts === maxAttempts ? 6 * 3600
+    : attempts > maxAttempts ? 0 : Math.min(300 * 4 ** (attempts - 1), 86_400);
 
   await db
     .prepare(
@@ -336,38 +335,32 @@ export async function queueStats(db: D1Database): Promise<QueueStats> {
 export interface DayBudget {
   browserMs: number;
   shots: number;
-  agentShots: number;
 }
 
 export async function getBudget(db: D1Database, day: string): Promise<DayBudget> {
   const row = await db
-    .prepare(`SELECT browser_ms, shots, agent_shots FROM budget WHERE day = ?`)
+    .prepare(`SELECT browser_ms, shots FROM budget WHERE day = ?`)
     .bind(day)
-    .first<{ browser_ms: number; shots: number; agent_shots: number }>();
+    .first<{ browser_ms: number; shots: number }>();
   return {
     browserMs: row?.browser_ms ?? 0,
     shots: row?.shots ?? 0,
-    agentShots: row?.agent_shots ?? 0,
   };
 }
 
-export async function addBudget(
-  db: D1Database,
-  day: string,
-  browserMs: number,
-  shots: number,
-  agentShots: number
-): Promise<void> {
-  await db
-    .prepare(
-      `INSERT INTO budget (day, browser_ms, shots, agent_shots) VALUES (?, ?, ?, ?)
-       ON CONFLICT(day) DO UPDATE SET
-         browser_ms  = budget.browser_ms  + excluded.browser_ms,
-         shots       = budget.shots       + excluded.shots,
-         agent_shots = budget.agent_shots + excluded.agent_shots`
-    )
-    .bind(day, browserMs, shots, agentShots)
-    .run();
+export async function reserveBudget(db: D1Database, day: string, ms: number, limit: number): Promise<boolean> {
+  if (ms > limit) return false;
+  const result = await db.prepare(
+    `INSERT INTO budget (day, browser_ms) VALUES (?, ?)
+     ON CONFLICT(day) DO UPDATE SET browser_ms = budget.browser_ms + excluded.browser_ms
+     WHERE budget.browser_ms + excluded.browser_ms <= ?`
+  ).bind(day, ms, limit).run();
+  return result.meta.changes === 1;
+}
+
+export async function settleBudget(db: D1Database, day: string, adjustment: number, captured: boolean) {
+  await db.prepare(`UPDATE budget SET browser_ms = browser_ms + ?, shots = shots + ? WHERE day = ?`)
+    .bind(adjustment, Number(captured), day).run();
 }
 
 export async function countAgentShotsSince(db: D1Database, sinceSec: number): Promise<number> {
@@ -516,39 +509,6 @@ export async function enqueuePriority(
     .bind(urlKey, url, nowSec())
     .run();
   return (res.meta?.changes ?? 0) > 0 ? 'queued' : 'exists';
-}
-
-/* -------------------------------------------------------------------------- */
-/* View counters                                                               */
-/* -------------------------------------------------------------------------- */
-
-export async function recordView(db: D1Database, day: string, path: string): Promise<void> {
-  await db.batch([
-    db
-      .prepare(
-        `INSERT INTO views_daily (day, path, views) VALUES (?, ?, 1)
-         ON CONFLICT(day, path) DO UPDATE SET views = views + 1`
-      )
-      .bind(day, path),
-    db.prepare(`UPDATE views_total SET views = views + 1 WHERE id = 1`),
-  ]);
-}
-
-export async function getViews(
-  db: D1Database,
-  day: string
-): Promise<{ total: number; today: number }> {
-  const [totalRow, todayRow] = await Promise.all([
-    db.prepare(`SELECT views FROM views_total WHERE id = 1`).first<{ views: number }>(),
-    db
-      .prepare(`SELECT COALESCE(SUM(views), 0) AS views FROM views_daily WHERE day = ?`)
-      .bind(day)
-      .first<{ views: number }>(),
-  ]);
-  return {
-    total: totalRow?.views ?? 0,
-    today: todayRow?.views ?? 0,
-  };
 }
 
 /* -------------------------------------------------------------------------- */

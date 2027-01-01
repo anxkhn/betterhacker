@@ -25,6 +25,8 @@ Neither is sufficient alone. Together they cover everything at $0.
 
 ## Setup
 
+Run from a checkout that includes the sibling `shared/` directory. If copying the agent to another host, copy `shared/` alongside `agent/`.
+
 ```bash
 cd agent
 npm ci
@@ -93,7 +95,6 @@ drains whatever the backstop did not get to.
 | `CONCURRENCY` | `4` | Jobs leased and rendered in parallel |
 | `BUSY_POLL_MS` | `500` | Delay after a batch with work |
 | `IDLE_POLL_MS` | `60000` | Delay after an empty poll |
-| `BROWSER_IDLE_MS` | `120000` | Close Chrome after this long with no work |
 
 `CONCURRENCY` is capped server-side at 12. On a 10-core machine 4-6 is a good
 range; past that you are contending for CPU and each individual render slows
@@ -113,8 +114,8 @@ does not report the job as failed, because that would consume one of that URL's
 limited attempts for something that was not the URL's fault. The lease simply
 expires and the job is retried.
 
-**Chrome is released when idle.** This is expected to run on a laptop; an idle
-Chrome process is a real battery draw. Relaunch costs about a second.
+Each capture closes its own Chromium context. Manual backfills rely on scheduled
+publication unless you pass `--publish` to refresh all feeds once at the end.
 
 **WebP comes from CDP.** Playwright's `screenshot()` only emits PNG and JPEG.
 `Page.captureScreenshot` over the DevTools Protocol emits WebP directly, which

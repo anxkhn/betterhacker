@@ -185,13 +185,6 @@ export function toggleBookmark(item: HNItem): boolean {
   return true;
 }
 
-export function removeBookmark(id: number): void {
-  const current = getBookmarks();
-  if (!current.some((s) => s.id === id)) return;
-  commitBookmarks(current.filter((s) => s.id !== id));
-  clarityEvent('bookmark_remove');
-}
-
 export function clearBookmarks(): void {
   commitBookmarks(EMPTY_BOOKMARKS);
   clarityEvent('bookmarks_clear');
