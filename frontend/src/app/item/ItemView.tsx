@@ -351,7 +351,8 @@ export default function ItemView() {
       if (R2_BUCKET_URL.startsWith('/')) {
         setPreviewState({
           itemId: currentId,
-          src: `${R2_BUCKET_URL}/screenshots/${currentId}.webp`,
+          // The file name has only the story id. The server compares the URL.
+          src: `${R2_BUCKET_URL}/screenshots/${currentId}.webp?url=${encodeURIComponent(currentUrl)}`,
           failed: false,
         });
         return;

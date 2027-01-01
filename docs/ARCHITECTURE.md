@@ -39,7 +39,7 @@ flowchart TB
 | Screenshot queue, cron & failover | **Cloudflare Worker + D1** (`betterhacker-screenshot-worker`, behind `api-anaskhan-me`) | The minute check only fetches unknown front-page stories between full sweeps. `workers_dev` is disabled so all traffic passes `anaskhan.me` WAF. |
 | Primary rendering | **Azure Hermes agent** (`betterhacker-worker-agent.service`) | Chromium + uBOL + 1Hosts rendering. Uploads do not rebuild the feed. |
 | Failover rendering | **Cloudflare Browser Run** (Quick Actions) | 10 min/day Free allowance (capped at 540s/day); spends 0 ms while Azure Hermes is healthy. |
-| Pageviews & session analytics | **Microsoft Clarity** (`zl7ga2kg2h`) | Zero Worker or D1 cost per visitor; replaces the retired `/views` D1 counter. |
+| Pageviews & session analytics | **Microsoft Clarity** (`zl7ga2kg2h`) | Zero Worker or D1 cost per visitor; replaces the retired `/views` D1 counter. Runs only on `anaskhan.me` domains, or with your own `NEXT_PUBLIC_CLARITY_ID`, and never on `/search`. |
 | Edge bot & abuse protection | **Cloudflare WAF + Rate Limiting** (`anaskhan.me`) | Blocks bots at 0 Worker cost on metered APIs and dynamic `/betterhacker/*` subroutes while leaving `/betterhacker/` and `/betterhacker/llms.txt` open to search/AI crawlers. |
 
 ## Active-passive failover and circuit breaker
@@ -65,9 +65,9 @@ Existing D1 deployments need `backend/migrations/0002_top_priority.sql` once bef
 
 `0004_shots_without_rowid.sql` is optional for existing databases. It copies the shots table and recreates its indexes so the join can use the URL key directly. Test on a copy first and apply the entire migration in one transaction. The Worker works with either layout.
 
-Story and queue writes share a D1 batch. After three failed attempts, a Top story gets one more capture after six hours, then one metadata card attempt. A failed card stays dead. Existing dead jobs with no cooldown are eligible on the first sweep. Update the agent before the Worker so it understands `cardOnly` jobs.
+Story and queue writes share a D1 batch. After three failed attempts, a Top story gets one more capture after six hours, then one attempt at a card with only the site name and address. A failed card stays dead. An expired lease counts as an attempt. Existing dead jobs with no cooldown are eligible on the first sweep. Update the agent before the Worker so it understands `cardOnly` jobs.
 
-Each backstop job reserves 60 seconds of the daily browser budget atomically. It makes one Quick Action and reconciles the reservation with the reported time, including errors. Missing billing headers keep the reservation, except for rate limits. A 429 delays the job without consuming a capture attempt. The Worker allows seven external requests per fallback job after fetching HN rankings and items.
+Each backstop job reserves 20 seconds of the daily browser budget atomically. It makes one Quick Action and reconciles the reservation with the reported time, including errors. Missing billing headers keep the reservation, except for rate limits. A 429 delays the job without consuming a capture attempt. The Worker allows seven external requests per fallback job after fetching HN rankings and items.
 
 The cache key still deduplicates `www` and trailing slash variants, but the agent visits the submitted host and path.
 
@@ -96,7 +96,7 @@ sequenceDiagram
 
 ## Security, rate limiting, and privacy-respecting telemetry
 
-- **Rate limits (`wrangler.jsonc`)**: Cloudflare Workers `ratelimits` bindings keyed by SHA-256 hashed `cf-connecting-ip` — `RL_REQUEST` (`10/60s` on `POST /jobs/request`), `RL_VIEWS` (`10/60s` on `POST /telemetry`), and `RL_READ` (`20/60s` on public `GET /status`). Observability uses `head_sampling_rate: 0.05` (5%).
+- **Rate limits (`wrangler.jsonc`)**: Cloudflare Workers `ratelimits` bindings keyed by SHA-256 hashed `cf-connecting-ip` — `RL_REQUEST` (`10/60s` on `POST /jobs/request`), `RL_VIEWS` (`10/60s` on `POST /telemetry`), and `RL_READ` (`20/60s` on public `GET /status`). An IPv6 `/64` counts as one client. Telemetry also stops at 3,000 events per day for each viewport and source, so it cannot use up the D1 writes of the queue. Observability uses `head_sampling_rate: 0.05` (5%).
 - **No info leaks**: `GET /` returns `404`; `workers_dev` is disabled so all public traffic enters through `api.anaskhan.me` and `anaskhan.me` WAF; unauthenticated `GET /status` returns minimal 30s-cached `{ ok, day }`; full `/status` and `/telemetry` require `Authorization: Bearer <AGENT_TOKEN>`.
 - **Pageview analytics**: Handled by Microsoft Clarity (`zl7ga2kg2h`) with zero Worker or D1 calls on page load. `/views` is retired (`POST` -> `204`, `GET` -> `410` cached 1h) so legacy cached tabs never hit D1.
 - **Sampled preview RUM telemetry (`rum_daily`)**: 5% of human browser sessions (selected once in `sessionStorage`, skipping `navigator.webdriver` and bot UAs) measure desktop hover-to-load latency (`performance.now()`) and mobile thumbnail load latency (`PerformanceResourceTiming`), bucketed by `(viewport, source)` and flushed on `visibilitychange`/`pagehide` (and every 40 events to stay within the 40-event payload cap) to `POST /telemetry`. Authenticated `GET /telemetry` returns 7-day sessions, `shotsBySource`, `instantPct`, `smoothPct`, `errorPct`, `meanMs`, and `p50`/`p95`/`p99` bucket estimates.

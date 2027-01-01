@@ -27,7 +27,7 @@ function isTracking(key: string): boolean {
 export function captureUrl(raw: string): string | null {
   const normalized = normalizeUrl(raw);
   if (!normalized) return null;
-  const target = new URL(raw);
+  const target = new URL(raw.trim());
   const clean = new URL(normalized);
   clean.hostname = target.hostname;
   clean.pathname = target.pathname;
@@ -92,4 +92,13 @@ export function r2KeyFor(key: string): string {
 
 export function r2ObjectKey(relativePath: string): string {
   return `${R2_PREFIX}${relativePath.replace(/^\/+/, '')}`;
+}
+
+/** One IPv6 client usually owns a whole /64, so count that as one address. */
+export function clientNetwork(ip: string): string {
+  if (!ip.includes(':')) return ip;
+  const [left, right] = ip.split('::');
+  const groups = left.split(':');
+  if (right !== undefined) groups.push(...Array(Math.max(0, 8 - groups.length - right.split(':').length)).fill('0'), ...right.split(':'));
+  return groups.slice(0, 4).join(':');
 }

@@ -84,7 +84,7 @@ export default function SavedView() {
   };
 
   return (
-    <div className={styles.page} data-clarity-unmask="true">
+    <div className={styles.page} data-clarity-mask="true">
       <div className={styles.topBar}>
         <Link href="/" className={styles.backLink}>
           <span aria-hidden="true">←</span>
@@ -177,6 +177,7 @@ export default function SavedView() {
             loadingMore={false}
             hasMore={false}
             disableReadFilter
+            maskAnalytics
           />
         </div>
       )}

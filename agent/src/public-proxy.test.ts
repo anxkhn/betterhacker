@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { isPublicAddress, publicTarget, resolvePublic, startPublicProxy } from './public-proxy.ts';
+import { isPublicAddress, openTarget, publicTarget, resolvePublic, startPublicProxy } from './public-proxy.ts';
 
 test('blocks non-global IPv4 and IPv6 including metadata, mapped addresses and documentation ranges', () => {
   for (const ip of ['0.0.0.0', '10.0.0.1', '100.64.0.1', '127.0.0.1', '169.254.169.254',
-    '172.16.1.1', '172.31.255.255', '192.168.1.1', '192.0.0.8', '192.0.2.1', '192.88.99.1',
+    '168.63.129.16', '172.16.1.1', '172.31.255.255', '192.168.1.1', '192.0.0.8', '192.0.2.1', '192.88.99.1',
     '198.18.0.1', '198.19.0.1', '198.51.100.1', '203.0.113.1', '224.0.0.1', '255.255.255.255',
     '::', '::1', '::ffff:127.0.0.1', '::ffff:7f00:1', 'fc00::1', 'fe80::1', 'ff02::1',
     '2001:db8::1', '2001::1', '2001:20::1', '2002:7f00:1::', '3fff::1', 'fe80::1%lo']) {
@@ -25,6 +26,20 @@ test('validates every DNS answer and pins the selected numeric address', async (
   assert.deepEqual(await resolvePublic('public.example', async () => [
     { address: '2606:4700:4700::1111', family: 6 }, { address: '1.1.1.1', family: 4 },
   ]), { address: '1.1.1.1', family: 4 });
+});
+
+test('PDF requests use the address check and do not follow redirects', async () => {
+  const signal = AbortSignal.timeout(5_000);
+  for (const url of ['http://127.0.0.1/a.pdf', 'http://localhost/a.pdf', 'http://168.63.129.16/a.pdf', 'http://example.com:8080/a.pdf']) {
+    await assert.rejects(openTarget(url, true, {}, signal), /blocked/);
+  }
+  const server = createServer((_req, res) => { res.writeHead(302, { Location: 'http://127.0.0.1:1/' }).end(); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const response = await openTarget(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`, false, {}, signal);
+    assert.equal(response.statusCode, 302);
+    response.destroy();
+  } finally { server.close(); }
 });
 
 test('rejects schemes, credentials and non-web ports and normalizes disguised IPs', () => {

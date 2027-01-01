@@ -9,8 +9,8 @@ import {
   isTwitterUrl,
   renderFallbackCardHtml,
   type StoryHint,
-} from '../../shared/fallback-card';
-import { CHROME_UA, FALLBACK_HTTP_STATUSES, KNOWN_CMP_SELECTOR, REJECT_RESOURCE_TYPES, cleanupSelectors, prepareDocument } from '../../shared/capture-cleanup';
+} from '../../shared/fallback-card.ts';
+import { CHROME_UA, FALLBACK_HTTP_STATUSES, KNOWN_CMP_SELECTOR, REJECT_RESOURCE_TYPES, cleanupSelectors, prepareDocument } from '../../shared/capture-cleanup.ts';
 
 // Injected scripts run asynchronously. Leave time for the last cleanup before the screenshot.
 const PREPARE_SCRIPT = `(${prepareDocument.toString()})(${JSON.stringify({ ...cleanupSelectors, decodeMs: 900 })});`;
@@ -52,18 +52,30 @@ export const DEFAULT_CAPTURE: CaptureConfig = {
   settleMs: 1_500,
 };
 
+/** Hosts that are never public. The browser follows redirects itself, so preflight alone is not enough. */
+export const PRIVATE_HOST_PATTERN =
+  '^(https?|wss?):\\/\\/([^/?#]*@)?(\\[|\\d+\\.\\d+\\.\\d+\\.\\d+([:/?#]|$)|([^/?#]*\\.)?(localhost|local|internal)\\.?([:/?#]|$))';
+
 /** Curated high-frequency ad, tracker, and CMP script hosts for Quick Actions. */
 const REJECT_REQUEST_PATTERNS = [
+  PRIVATE_HOST_PATTERN,
   '^https?:\\/\\/([^/]+\\.)?(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|google-analytics\\.com|googletagmanager\\.com|adservice\\.google\\.com|amazon-adsystem\\.com|adnxs\\.com|criteo\\.com|taboola\\.com|outbrain\\.com|pubmatic\\.com|rubiconproject\\.com|openx\\.net|casalemedia\\.com|indexww\\.com|scorecardresearch\\.com|quantserve\\.com|hotjar\\.com|clarity\\.ms|segment\\.io|mixpanel\\.com|amplitude\\.com|fullstory\\.com|intercom\\.io|drift\\.com)\\/',
   '^https?:\\/\\/([^/]+\\.)?(cookielaw\\.org|onetrust\\.com|cookiebot\\.com|didomi\\.io|usercentrics\\.eu|trustarc\\.com|truste\\.com|osano\\.com|quantcast\\.mgr\\.consensu\\.org|privacy-mgmt\\.com|consentmanager\\.net|cookieyes\\.com|iubenda\\.com|evidon\\.com|transcend\\.io)\\/',
 ];
 
 export class CaptureError extends Error {
-  constructor(message: string, readonly browserMs: number, readonly throttled = false) {
+  readonly browserMs: number;
+  readonly throttled: boolean;
+  constructor(message: string, browserMs: number, throttled = false) {
     super(message);
+    this.browserMs = browserMs;
+    this.throttled = throttled;
     this.name = 'CaptureError';
   }
 }
+
+// actionTimeout limits the whole request, so no capture can use more than its reservation.
+export const CAPTURE_RESERVATION_MS = 20_000;
 
 function browserMsFrom(res: Response): number {
   const raw = res.headers.get('X-Browser-Ms-Used');
@@ -72,9 +84,20 @@ function browserMsFrom(res: Response): number {
   return res.status === 429 ? 0 : CAPTURE_RESERVATION_MS;
 }
 
-// Reserve the browser timeout, not just page navigation. Missing headers retain the reservation.
-export const CAPTURE_RESERVATION_MS = 60_000;
-const ACTION_TIMEOUT_MS = 8_000;
+async function readCapture(res: Response, tier: CaptureResult['tier']): Promise<CaptureResult> {
+  const browserMs = browserMsFrom(res);
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => '')).slice(0, 300);
+    throw new CaptureError(
+      `quickAction ${tier} ${res.status}: ${detail}`, browserMs, res.status === 429
+    );
+  }
+  const body = new Uint8Array(await res.arrayBuffer());
+  if (body.byteLength === 0) {
+    throw new CaptureError(`quickAction ${tier} returned an empty body`, browserMs);
+  }
+  return { body, browserMs, tier };
+}
 
 interface PreflightResult {
   status: number;
@@ -94,17 +117,7 @@ function isSafePublicUrl(raw: string): URL | null {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
   if (u.username || u.password) return null;
   if (u.port && u.port !== '80' && u.port !== '443') return null;
-  const host = u.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    /^\d+\.\d+\.\d+\.\d+$/.test(host) ||
-    host.startsWith('[')
-  ) {
-    return null;
-  }
-  return u;
+  return new RegExp(PRIVATE_HOST_PATTERN).test(u.href) ? null : u;
 }
 
 /**
@@ -113,13 +126,13 @@ function isSafePublicUrl(raw: string): URL | null {
  * Follows at most 5 redirects manually, validating each hop, and only reads
  * HTML body bytes (capped at 256 KB) when a fallback card needs OG metadata.
  */
-async function preflight(url: string): Promise<PreflightResult | null> {
+async function preflight(url: string): Promise<PreflightResult | 'unsafe' | null> {
   try {
     let current = url;
     const deadline = AbortSignal.timeout(4_000);
     for (let hop = 0; hop <= 5; hop++) {
       const parsed = isSafePublicUrl(current);
-      if (!parsed) return null;
+      if (!parsed) return 'unsafe';
       const res = await fetch(parsed.href, {
         redirect: 'manual',
         signal: deadline,
@@ -192,7 +205,7 @@ async function captureCard(
   const res = await browser.quickAction('screenshot', {
     html,
     gotoOptions: { timeout: DEFAULT_CAPTURE.timeoutMs, waitUntil: 'domcontentloaded' },
-    actionTimeout: ACTION_TIMEOUT_MS,
+    actionTimeout: CAPTURE_RESERVATION_MS,
     viewport: { width: 1280, height: 720, deviceScaleFactor: 1 },
     screenshotOptions: {
       type: 'webp',
@@ -201,21 +214,6 @@ async function captureCard(
     },
   });
   return readCapture(res, 'card');
-}
-
-async function readCapture(res: Response, tier: CaptureResult['tier']): Promise<CaptureResult> {
-  const browserMs = browserMsFrom(res);
-  if (!res.ok) {
-    const detail = (await res.text().catch(() => '')).slice(0, 300);
-    throw new CaptureError(
-      `quickAction ${tier} ${res.status}: ${detail}`, browserMs, res.status === 429
-    );
-  }
-  const body = new Uint8Array(await res.arrayBuffer());
-  if (body.byteLength === 0) {
-    throw new CaptureError(`quickAction ${tier} returned an empty body`, browserMs);
-  }
-  return { body, browserMs, tier };
 }
 
 /** Cheapest path: browser hours only, no concurrency charge. */
@@ -246,7 +244,7 @@ async function captureQuick(
     ],
     addScriptTag: [{ content: PREPARE_SCRIPT }],
     waitForTimeout: cfg.settleMs,
-    actionTimeout: ACTION_TIMEOUT_MS,
+    actionTimeout: CAPTURE_RESERVATION_MS,
     screenshotOptions: {
       type: 'webp',
       quality: cfg.quality,
@@ -257,14 +255,18 @@ async function captureQuick(
   return readCapture(res, 'quick');
 }
 
+/**
+ * Capture `url`, preferring the cheap path with Azure Hermes parity:
+ * free preflight -> PDF/WAF/X.com fallback card or 110% Quick Action.
+ */
 export async function capture(
   browser: BrowserRunBinding,
   url: string,
   cfg: CaptureConfig,
-  cardOnly: boolean,
-  hint?: StoryHint
+  cardOnly = false
 ): Promise<CaptureResult> {
-  const effectiveHint: StoryHint = hint ?? { url, domain: extractDomain(url) };
+  // All stories with this URL share the image, so a card must not show the title or user of one of them.
+  const effectiveHint: StoryHint = { url, domain: extractDomain(url) };
   if (cardOnly) {
     const card = buildFallbackCardData(effectiveHint, { kind: 'blocked' });
     return captureCard(browser, renderFallbackCardHtml(card), cfg.quality);
@@ -283,6 +285,7 @@ export async function capture(
   }
 
   const probe = await preflight(url);
+  if (probe === 'unsafe') throw new CaptureError('blocked target', 0);
   if (probe) {
     if (isPdfContentType(probe.contentType) || isPdfUrl(probe.finalUrl)) {
       const cardData = buildFallbackCardData(effectiveHint, { kind: 'pdf' });
@@ -295,5 +298,6 @@ export async function capture(
       return await captureCard(browser, renderFallbackCardHtml(cardData), cfg.quality);
     }
   }
+
   return captureQuick(browser, url, cfg);
 }

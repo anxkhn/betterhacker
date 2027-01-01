@@ -47,7 +47,7 @@
 | **On-demand feeds** | Browse up to 500 stories. Load more as you scroll, or load the full ranking when sorting or filtering. Visible tabs check for new stories and screenshots every minute. |
 | **Clean captures at 110% zoom** | Runs uBlock Origin Lite (with annoyances rulesets), 1Hosts Xtra ad/tracker blocking on third-party subresources, CMP/cookie-banner suppression, instant top-of-page scroll, and native 110% full-page zoom (`Ctrl+` equivalent) on both Azure Hermes and the Cloudflare backstop. |
 | **Automatic failover, 7-day recycling & sampled RUM** | Active-passive failover from Azure Hermes (`betterhacker-worker-agent.service`, 30s idle poll) to Cloudflare Browser Run. The Worker refreshes the front page every minute and the full Top feed every three minutes, independently of screenshot uploads. Versioned CDN URLs, hourly 7-day TTL pruning, rate-limited on-demand re-rendering (`POST /jobs/request`), Microsoft Clarity pageviews and 5% sampled preview telemetry. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). |
-| **Browser-free PDF previews** | Detects `.pdf` URLs and `application/pdf` responses and renders page 1 directly to WebP via `pdftoppm` or Ghostscript + `ffmpeg` without launching Chromium. |
+| **Browser-free PDF previews** | Detects `.pdf` URLs and `application/pdf` responses and renders page 1 directly to WebP via `pdftoppm` + `ffmpeg` without launching Chromium. |
 | **WAF & X.com share cards** | Detects Cloudflare challenges, bot walls, and X.com login walls via headers, redirects, and DOM signatures, rendering clean `1280x720` Twitter oEmbed or OG metadata cards instead of error screens. |
 | **Observability** | Exposes `/api/status` and `/healthz` with live `preview_coverage`, `missing_previews`, and a cumulative `failed-domains.json` / `failed-sites.jsonl` ledger for future crawler improvements. |
 
@@ -98,7 +98,7 @@ BetterHacker supports two deployment modes using the same static Next.js fronten
 | `agent/` | Playwright captures, PDF rendering, and both VM batch (`azure-refresh.ts`) and Worker queue (`index.ts`) runners. |
 | `shared/` | URL keys, fallback cards and capture cleanup. Keep this directory alongside the frontend, agent and Worker when building or deploying. |
 | `backend/` | Cloudflare Worker cron + D1 job queue + R2 storage + metered Browser Rendering backstop. |
-| `deploy/` | Zero-dependency Node 24 static + `/stories.json` + `/api/status` server (`server.mjs`), smoke tests (`smoke.mjs`), and systemd user unit templates. |
+| `deploy/` | Zero-dependency Node 24 static + `/stories.json` + `/api/status` server (`server.mjs`), smoke tests (`smoke.mjs`), systemd user unit templates, and the installer for the isolated Worker agent (`install-worker-agent.sh`). |
 
 ## Quick start
 
@@ -134,6 +134,7 @@ cd agent && node --experimental-strip-types --test src/fallback-card.test.ts src
    npm ci
    ./scripts/install-blocker.sh
    ```
+   Chromium starts with its own sandbox. If your host blocks user namespaces, see `agent/README.md`.
 2. Build the frontend pointing at the local server's `/previews` and `/stories.json` routes:
    ```bash
    cd frontend

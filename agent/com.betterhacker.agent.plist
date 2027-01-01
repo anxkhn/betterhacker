@@ -41,9 +41,9 @@
     <integer>30</integer>
 
     <key>StandardOutPath</key>
-    <string>/tmp/betterhacker-agent.log</string>
+    <string>REPLACE_WITH_HOME/Library/Logs/betterhacker-agent.log</string>
     <key>StandardErrorPath</key>
-    <string>/tmp/betterhacker-agent.log</string>
+    <string>REPLACE_WITH_HOME/Library/Logs/betterhacker-agent.log</string>
 
     <!-- Background priority: this should never compete with foreground work. -->
     <key>ProcessType</key>

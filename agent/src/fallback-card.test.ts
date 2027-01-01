@@ -43,6 +43,16 @@ test('extractOgMetadata parses OG/Twitter tags and rejects challenge placeholder
   assert.deepEqual(extractOgMetadata(blockedHtml), {});
 });
 
+test('extractOgMetadata stays fast on hostile HTML', () => {
+  const start = performance.now();
+  extractOgMetadata(`<!--<meta ${'a'.repeat(3_000_000)}-->`);
+  extractOgMetadata(`<meta ${'a'.repeat(4_000)}>`.repeat(100));
+  extractOgMetadata('<meta '.repeat(100_000));
+  extractOgMetadata(`<meta ${'a '.repeat(2_000)}>`.repeat(100));
+  assert.ok(performance.now() - start < 2_000);
+  assert.equal(extractOgMetadata(`<meta property="og:title" content="Real title">${'x'.repeat(1_000_000)}`).title, 'Real title');
+});
+
 test('parseTwitterOEmbed extracts author, handle, and clean tweet text', () => {
   assert.equal(isTwitterUrl('https://x.com/karpathy/status/123456'), true);
   assert.equal(isTwitterUrl('https://mobile.twitter.com/openai/status/789'), true);

@@ -7,6 +7,7 @@ export type CaptureErrorCode =
   | 'empty_document'
   | 'timeout'
   | 'navigation_failed'
+  | 'renderer_failed'
   | 'capture_failed';
 
 export interface DocumentState {
@@ -245,14 +246,17 @@ export function isTwitterUrl(url: string): boolean {
   }
 }
 
+const MAX_META_HTML = 262_144;
+
 export function extractOgMetadata(html: string): OgMetadata {
   if (!html) return {};
-  const metaTags = html.match(/<meta\b[^>]*>/gi) ?? [];
+  // Page HTML is hostile. Both patterns must stay linear, so keep the length limits and the lookbehind.
+  const metaTags = html.slice(0, MAX_META_HTML).match(/<meta\b[^<>]{0,4096}>/gi) ?? [];
   const values = new Map<string, string>();
 
   for (const tag of metaTags) {
     const attrs = new Map<string, string>();
-    const attrRe = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+    const attrRe = /(?<![-\w:.])([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
     let match: RegExpExecArray | null;
     while ((match = attrRe.exec(tag)) !== null) {
       const key = match[1].toLowerCase();

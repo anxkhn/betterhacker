@@ -90,7 +90,7 @@ export default function FromView() {
         });
         if (cancelled) return;
         const filtered = res.hits.filter((h) => matchesSite(h.domain, site));
-        setHits(filtered.length > 0 ? filtered : res.hits);
+        setHits(filtered);
         setNbHits(res.nbHits);
         setPage(1);
         setHasMore(res.page + 1 < res.nbPages);
@@ -131,9 +131,7 @@ export default function FromView() {
       });
       if (controller.signal.aborted) return;
       const filtered = res.hits.filter((h) => matchesSite(h.domain, site));
-      setHits((prev) =>
-        mergeUniqueHits(prev, filtered.length > 0 ? filtered : res.hits)
-      );
+      setHits((prev) => mergeUniqueHits(prev, filtered));
       setPage((p) => p + 1);
       setHasMore(res.page + 1 < res.nbPages);
     } catch (err) {

@@ -8,17 +8,23 @@ declare global {
   }
 }
 
-export const CLARITY_PROJECT_ID =
-  process.env.NEXT_PUBLIC_CLARITY_ID ?? 'zl7ga2kg2h';
-
 let initialized = false;
 
 export function initClarity(): void {
   if (typeof window === 'undefined') return;
-  if (!CLARITY_PROJECT_ID) return;
 
-  const { hostname } = window.location;
+  const { hostname, pathname } = window.location;
   if (hostname === 'localhost' || hostname === '127.0.0.1') return;
+  // The search query is in the URL and the title, which masks do not cover.
+  // A loaded script cannot be removed, so start this page again without it.
+  if (/\/search\/?$/.test(pathname)) {
+    if (window.clarity) window.location.reload();
+    return;
+  }
+  // A copy of the site on another domain must not send its visitors to our project.
+  const projectId = process.env.NEXT_PUBLIC_CLARITY_ID ??
+    (/(^|\.)anaskhan\.me$/.test(hostname) ? 'zl7ga2kg2h' : '');
+  if (!projectId) return;
   if (initialized) return;
   initialized = true;
 
@@ -34,7 +40,7 @@ export function initClarity(): void {
 
   const script = document.createElement('script');
   script.async = true;
-  script.src = `https://www.clarity.ms/tag/${CLARITY_PROJECT_ID}`;
+  script.src = `https://www.clarity.ms/tag/${projectId}`;
 
   const firstScript = document.getElementsByTagName('script')[0];
   if (firstScript?.parentNode) {

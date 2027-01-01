@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname } from 'next/navigation';
 import {
   Search,
   X,
@@ -37,7 +37,6 @@ const MOBILE_NAV = [
 
 export default function Header() {
   const pathname = usePathname();
-  const router = useRouter();
   const normalizedPath = (pathname ?? '').replace(/\/$/, '') || '/';
   const isSettingsPage = normalizedPath === '/settings';
   const isSavedPage = normalizedPath === '/saved';
@@ -57,7 +56,8 @@ export default function Header() {
     const q = String(formData.get('q') ?? '').trim();
     clarityEvent('search_submit_header');
     setSearchOpen(false);
-    router.push(q ? `/search?q=${encodeURIComponent(q)}` : '/search');
+    // Load the document again: Clarity must not run on the search page, see initClarity.
+    window.location.assign(`${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/search/?q=${encodeURIComponent(q)}`);
   };
 
   const setMobileView = (next: MobileViewMode) => {

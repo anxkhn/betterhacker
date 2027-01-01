@@ -102,9 +102,38 @@ function send(req, res, status, body, type = 'text/plain; charset=utf-8') {
   res.end(req.method === 'HEAD' ? undefined : body);
 }
 
+const parsed = new Map();
+
+/** Parse a data file again only when it changed. */
+async function loadJson(name, limit) {
+  const { file, stat } = await safeOpen(dataRoot, name);
+  await file.close();
+  const version = `${stat.ino}-${stat.size}-${stat.mtimeMs}`;
+  const last = parsed.get(name);
+  if (last?.version === version) return last.value;
+  const value = readBounded(dataRoot, name, limit).then(({ text, stat }) => ({ data: JSON.parse(text), stat }));
+  parsed.set(name, { version, value });
+  value.catch(() => { if (parsed.get(name)?.value === value) parsed.delete(name); });
+  return value;
+}
+
+const lastGood = new Map();
+
+async function loadOptional(name, limit) {
+  try {
+    lastGood.set(name, (await loadJson(name, limit)).data);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      console.warn(`Failed to load ${name}: ${error?.code || error?.name || 'Error'}: ${error?.message || error}`);
+    }
+  }
+  return lastGood.get(name) ?? {};
+}
+
+const loadCaptures = () => loadOptional('screenshot-cache.json', 4 * 1024 * 1024);
+
 async function snapshot() {
-  const { text, stat } = await readBounded(dataRoot, 'current.json', 4 * 1024 * 1024);
-  const data = JSON.parse(text);
+  const { data, stat } = await loadJson('current.json', 4 * 1024 * 1024);
   if (!Array.isArray(data.feeds?.top)) throw fail('EBADSNAPSHOT');
   return { data, stat };
 }
@@ -168,7 +197,6 @@ function status({ data, stat }, captures = {}, failedDomains = {}) {
         url,
         status: itemStatus,
         code: entry?.code ?? null,
-        error: entry?.error ?? null,
         failures: entry?.failures ?? 0,
         retry_at: entry?.retry_at ?? null,
       });
@@ -196,7 +224,9 @@ function status({ data, stat }, captures = {}, failedDomains = {}) {
   const topFailedDomains = Object.values(failedDomains)
     .filter(item => item && typeof item.domain === 'string' && typeof item.total_failures === 'number')
     .sort((a, b) => b.total_failures - a.total_failures)
-    .slice(0, 15);
+    .slice(0, 15)
+    // The page and the capture tools write the error text, so it stays in the file.
+    .map(({ domain, total_failures, codes, first_seen, last_seen }) => ({ domain, total_failures, codes, first_seen, last_seen }));
   return {
     ok: fresh && feeds.top.count > 0, fresh, generated_at: data.generated_at || null,
     age_seconds: snapshotAge, max_age_seconds: maxAge, snapshot_mtime: stat.mtime.toISOString(),
@@ -292,14 +322,7 @@ const server = createServer(async (req, res) => {
       if (!match || !validFeeds.has(match[1])) return send(req, res, 404, 'Not found\n');
       try {
         const current = await snapshot();
-        let captures = {};
-        try {
-          captures = JSON.parse((await readBounded(dataRoot, 'screenshot-cache.json', 4 * 1024 * 1024)).text);
-        } catch (error) {
-          if (error?.code !== 'ENOENT') {
-            console.warn(`Failed to load screenshot-cache.json: ${error?.code || error?.name || 'Error'}: ${error?.message || error}`);
-          }
-        }
+        const captures = await loadCaptures();
         const feedItems = Array.isArray(current.data.feeds?.[match[1]]) ? current.data.feeds[match[1]] : [];
         const body = feedItems
           .slice(0, 500)
@@ -313,30 +336,13 @@ const server = createServer(async (req, res) => {
     if (['/stories.json', '/healthz', '/api/status'].includes(pathname)) {
       try {
         const current = await snapshot();
-        let captures = {};
-        try {
-          captures = JSON.parse((await readBounded(dataRoot, 'screenshot-cache.json', 4 * 1024 * 1024)).text);
-        } catch (error) {
-          if (error?.code !== 'ENOENT') {
-            console.warn(`Failed to load screenshot-cache.json: ${error?.code || error?.name || 'Error'}: ${error?.message || error}`);
-          }
+        const captures = await loadCaptures();
+        if (pathname === '/stories.json') {
+          return send(req, res, 200, JSON.stringify(current.data.feeds.top.slice(0, 500)
+            .filter(item => Number.isSafeInteger(item.id) && item.id > 0).map(item => story(item, captures))), mime['.json']);
         }
-        let failedDomains = {};
-        if (pathname !== '/stories.json') {
-          try {
-            failedDomains = JSON.parse((await readBounded(dataRoot, 'failed-domains.json', 2 * 1024 * 1024)).text);
-          } catch (error) {
-            if (error?.code !== 'ENOENT') {
-              console.warn(`Failed to load failed-domains.json: ${error?.code || error?.name || 'Error'}: ${error?.message || error}`);
-            }
-          }
-        }
-        const health = status(current, captures, failedDomains);
-        const body = pathname === '/stories.json'
-          ? current.data.feeds.top.slice(0, 500).filter(item => Number.isSafeInteger(item.id) && item.id > 0).map(item => story(item, captures))
-          : health;
-        return send(req, res, pathname === '/stories.json' || health.ok ? 200 : 503,
-          JSON.stringify(body), mime['.json']);
+        const health = status(current, captures, await loadOptional('failed-domains.json', 2 * 1024 * 1024));
+        return send(req, res, health.ok ? 200 : 503, JSON.stringify(health), mime['.json']);
       } catch {
         return send(req, res, 503, JSON.stringify({ ok: false, fresh: false, error: 'Snapshot unavailable' }), mime['.json']);
       }
@@ -344,7 +350,12 @@ const server = createServer(async (req, res) => {
     if (pathname.startsWith('/previews/')) {
       const match = /^\/previews\/screenshots\/([0-9]+)\.webp$/.exec(pathname);
       if (!match) return send(req, res, 404, 'Not found\n');
-      const cache = new URLSearchParams(query).get('v') ? 'public, max-age=86400' : 'no-cache';
+      const params = new URLSearchParams(query);
+      // A file can show an earlier URL of the story.
+      if (params.has('url') && storyUrl((await loadCaptures())[match[1]] ?? {}) !== params.get('url')) {
+        return send(req, res, 404, 'Not found\n');
+      }
+      const cache = params.get('v') ? 'public, max-age=86400' : 'no-cache';
       return await serveFile(req, res, dataRoot, `screenshots/${match[1]}.webp`, cache);
     }
     const relative = pathname.slice(1);
@@ -372,6 +383,7 @@ const server = createServer(async (req, res) => {
 });
 server.maxConnections = 128;
 server.requestTimeout = 15_000;
+server.timeout = 30_000;
 server.headersTimeout = 10_000;
 server.keepAliveTimeout = 5_000;
 server.listen(port, '127.0.0.1', () => console.log(`BetterHacker listening on http://127.0.0.1:${server.address().port}`));

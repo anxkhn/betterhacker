@@ -1,0 +1,23 @@
+# Outgoing rules for the user of the screenshot agent. Other users are not affected.
+# The unit loads this file at each start. `nft flush ruleset` removes it until the next start.
+# install-worker-agent.sh writes the DNS servers of this host into the next line.
+define dns = { 127.0.0.53 }
+
+table inet betterhacker
+delete table inet betterhacker
+table inet betterhacker {
+  chain output {
+    type filter hook output priority filter; policy accept;
+    meta skuid != betterhacker accept
+    ct state established,related accept
+    ip daddr $dns udp dport 53 accept
+    ip daddr $dns tcp dport 53 accept
+    # The agent's own proxy. All other local services stay closed, also on public addresses of this host.
+    ip daddr 127.0.0.1 tcp dport 18793 accept
+    oifname "lo" reject
+    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 168.63.129.16, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } reject
+    ip6 daddr { ::/96, 64:ff9b::/96, 2002::/16, fc00::/7, fe80::/10, ff00::/8 } reject
+    tcp dport { 80, 443 } accept
+    reject
+  }
+}

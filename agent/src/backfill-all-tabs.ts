@@ -5,7 +5,7 @@
  * the local Azure data directory when BETTERHACKER_DATA is set.
  */
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { normalizeUrl, urlKey } from '../../shared/url-key.ts';
+import { captureUrl, normalizeUrl, urlKey } from '../../shared/url-key.ts';
 import { join } from 'node:path';
 import { extractDomain, RENDERER_VERSION, type StoryHint } from '../../shared/fallback-card.ts';
 import { publicTarget, startPublicProxy } from './public-proxy.ts';
@@ -14,6 +14,8 @@ import { DEFAULT_RENDER, Renderer, classifyCaptureFailure } from './render.ts';
 
 const WORKER_URL = (process.env.WORKER_URL ?? '').replace(/\/+$/, '');
 const AGENT_TOKEN = process.env.AGENT_TOKEN ?? '';
+// Chromium and the PDF tools inherit the environment.
+delete process.env.AGENT_TOKEN;
 const DATA_DIR = process.env.BETTERHACKER_DATA ?? join(process.cwd(), '..', 'data');
 const CONCURRENCY = Math.min(8, Math.max(1, Number.parseInt(process.env.CONCURRENCY ?? '4', 10) || 4));
 const LIMIT_ARG = process.argv.find((arg) => arg.startsWith('--limit='));
@@ -109,18 +111,14 @@ for (let rankIndex = 0; rankIndex < maxLen; rankIndex++) {
       }
       continue;
     }
+    // The key ignores tracking parameters, so render without them.
+    const target = captureUrl(story.url)!;
     byKey.set(key, {
       urlKey: key,
-      rawUrl: story.url,
+      rawUrl: target,
       stories: [{ id: story.id, url: story.url }],
-      hint: {
-        url: story.url,
-        domain: story.domain ?? extractDomain(story.url),
-        title: story.title,
-        points: story.score,
-        user: story.by,
-        comments: story.descendants,
-      },
+      // All stories with this URL share the image, so it must not show the title or user of one of them.
+      hint: { url: target, domain: extractDomain(target) },
     });
     orderedKeys.push(key);
   }
@@ -132,7 +130,15 @@ console.log(`unique external URLs to capture across all 6 tabs: ${targets.length
 const shotsDir = join(DATA_DIR, 'screenshots');
 const cachePath = join(DATA_DIR, 'screenshot-cache.json');
 await mkdir(shotsDir, { recursive: true });
-let cache: Record<string, unknown> = {};
+interface CacheEntry {
+  url?: string;
+  captured_at?: string;
+  attempted_at?: string;
+  renderer_version?: number;
+  failures?: number;
+  code?: string;
+}
+let cache: Record<string, CacheEntry & Record<string, unknown>> = {};
 try {
   cache = JSON.parse(await readFile(cachePath, 'utf8'));
 } catch (error) {
@@ -176,12 +182,39 @@ const flushCache = () => {
   return cacheWrite;
 };
 
+function recordFailure(target: TargetItem, previous: (CacheEntry | undefined)[], attemptedAt: string, code: string, error: string) {
+  target.stories.forEach((entry, index) => {
+    const prev = previous[index]?.url === entry.url ? previous[index] : undefined;
+    cache[String(entry.id)] = {
+      url: entry.url,
+      ...(prev?.captured_at ? { captured_at: prev.captured_at } : {}),
+      ...(prev?.renderer_version ? { renderer_version: prev.renderer_version } : {}),
+      attempted_at: attemptedAt,
+      status: 'failed',
+      failures: (prev?.failures ?? 0) + 1,
+      code,
+      error,
+    };
+  });
+}
+
+/** The last run ended during this capture, so skip it for a day. */
+const endedLastRun = (entry: CacheEntry | undefined, url: string) => entry?.code === 'unfinished' && entry.url === url &&
+  Date.now() - (Date.parse(entry.attempted_at ?? '') || 0) < 86_400_000;
+
 try {
   await Promise.all(
     Array.from({ length: CONCURRENCY }, async () => {
       while (!stopping && cursor < targets.length) {
         const target = targets[cursor++];
         const attemptedAt = new Date().toISOString();
+        const previous = target.stories.map(({ id }) => cache[String(id)]);
+        if (target.stories.some(({ url }, index) => endedLastRun(previous[index], url))) {
+          done++;
+          continue;
+        }
+        recordFailure(target, previous, attemptedAt, 'unfinished', 'capture did not finish');
+        await flushCache();
         try {
           publicTarget(target.rawUrl);
           const image = await renderer.render(target.rawUrl, target.hint);
@@ -210,23 +243,7 @@ try {
           failCount++;
           done++;
           const code = classifyCaptureFailure(error);
-          const message = String(error).slice(0, 200);
-          for (const entry of target.stories) {
-            const prev = cache[String(entry.id)] as
-              | { url?: string; captured_at?: string; renderer_version?: number; failures?: number }
-              | undefined;
-            const sameUrl = prev?.url === entry.url;
-            cache[String(entry.id)] = {
-              url: entry.url,
-              ...(sameUrl && prev?.captured_at ? { captured_at: prev.captured_at } : {}),
-              ...(sameUrl && prev?.renderer_version ? { renderer_version: prev.renderer_version } : {}),
-              attempted_at: attemptedAt,
-              status: 'failed',
-              failures: sameUrl ? (prev?.failures ?? 0) + 1 : 1,
-              code,
-              error: message,
-            };
-          }
+          recordFailure(target, previous, attemptedAt, code, String(error).slice(0, 200));
           if (done % 25 === 0 || done === targets.length) {
             console.log(`[${done}/${targets.length}] ok=${okCount} fail=${failCount} last_err=${code} ${target.rawUrl}`);
             await flushCache();

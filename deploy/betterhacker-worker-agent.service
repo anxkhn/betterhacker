@@ -1,28 +1,73 @@
+# System unit. Install it with deploy/install-worker-agent.sh, not as a user unit.
 [Unit]
 Description=BetterHacker Cloudflare Worker screenshot agent (uBOL + 1Hosts + 110% zoom)
-After=network-online.target
+Wants=network-online.target
+After=network-online.target nftables.service
 
 [Service]
 Type=simple
+User=betterhacker
+Group=betterhacker
 WorkingDirectory=/opt/betterhacker/agent
+# Root owns this file (mode 600). It holds WORKER_URL and AGENT_TOKEN.
+EnvironmentFile=/etc/betterhacker/worker-agent.env
 Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/betterhacker/agent/.runtime/browsers
+Environment=HOME=/var/lib/betterhacker XDG_CACHE_HOME=/var/cache/betterhacker
+Environment=BETTERHACKER_UBOL_DIR=/tmp/ubol BETTERHACKER_PROXY_PORT=18793
 Environment=IDLE_POLL_MS=30000
+# Set this to 0 only if Chromium cannot start its own sandbox on this host.
+Environment=BETTERHACKER_CHROMIUM_SANDBOX=1
 UnsetEnvironment=BETTERHACKER_CHROMIUM_PATH BETTERHACKER_CHROMIUM_CHANNEL
-ExecStartPre=/usr/bin/env node scripts/ensure-browser.mjs
-TimeoutStartSec=300
+# IPAddressDeny below has no effect in an unprivileged container, so these rules do the work.
+ExecStartPre=+/usr/sbin/nft -f /etc/betterhacker/worker-agent.nft
+# Chromium can write its rule index into the extension directory, so give it a new copy for each start.
+ExecStartPre=/usr/bin/cp -rT /opt/betterhacker/agent/.runtime/ubol /tmp/ubol
 ExecStart=/usr/bin/env node --experimental-strip-types src/index.ts
-EnvironmentFile=-%h/.config/betterhacker-capture.env
-EnvironmentFile=%h/.config/betterhacker-worker-agent.env
 Restart=always
 RestartSec=10
+StateDirectory=betterhacker
+StateDirectoryMode=0700
+CacheDirectory=betterhacker
+CacheDirectoryMode=0700
+UMask=0077
+
 MemoryMax=3G
 CPUQuota=200%
 TasksMax=512
-NoNewPrivileges=true
-PrivateTmp=true
+# One page that uses all the memory loses its renderer, not the whole agent.
+OOMPolicy=continue
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
 ProtectSystem=strict
-ReadWritePaths=/opt/betterhacker/agent/.runtime
-UMask=0022
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+InaccessiblePaths=-/etc/betterhacker -/opt/betterhacker/data
+KeyringMode=private
+LockPersonality=yes
+RemoveIPC=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# The Chromium sandbox makes user, PID and network namespaces, calls chroot and adds seccomp filters.
+# Do not add MemoryDenyWriteExecute: the JavaScript engine needs it off.
+RestrictNamespaces=user pid net
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @sandbox @pkey chroot
+SystemCallErrorNumber=EPERM
+
+IPAddressAllow=localhost
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 168.63.129.16
+IPAddressDeny=fc00::/7 fe80::/10 multicast
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target

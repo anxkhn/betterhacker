@@ -3,6 +3,8 @@
  * per query and 50 queries per Worker invocation on the free plan.
  */
 
+import { captureUrl } from '../../shared/url-key.ts';
+
 export type ShotStatus = 'pending' | 'claimed' | 'ok' | 'retry' | 'dead';
 
 export interface StoryRow {
@@ -22,7 +24,6 @@ export interface Job {
   urlKey: string;
   url: string;
   attempts: number;
-  storyPayload?: string | null;
 }
 
 /** D1 caps bound parameters at 100 per query. */
@@ -94,14 +95,17 @@ export async function putStories(
        payload = excluded.payload,
        seen_at = excluded.seen_at`
   ).bind(now, JSON.stringify(inserts)));
+  // Never reset an 'ok' row or retry the same dead URL. The www and slash variants share
+  // a key, so a dead variant must not block a story with another address.
   if (pending.size) statements.push(db.prepare(
     `INSERT INTO shots (url_key, url, status, enqueued_at)
-     SELECT key, value, 'pending', ? FROM json_each(?) WHERE true
+     SELECT key, value, 'pending', ?1 FROM json_each(?2) WHERE true
      ON CONFLICT(url_key) DO UPDATE SET url = excluded.url, status = 'pending',
+       attempts = CASE WHEN shots.url_key IN (SELECT value FROM json_each(?3)) THEN shots.attempts ELSE 0 END,
        enqueued_at = excluded.enqueued_at, next_retry_at = 0
-     WHERE shots.status = 'dead' AND shots.attempts = ? AND shots.next_retry_at <= ?
-       AND shots.url_key IN (SELECT value FROM json_each(?))`
-  ).bind(now, JSON.stringify(Object.fromEntries(pending)), maxAttempts, now, JSON.stringify([...recover])));
+     WHERE shots.status = 'dead' AND CASE WHEN shots.url_key IN (SELECT value FROM json_each(?3))
+       THEN shots.attempts = ?4 AND shots.next_retry_at <= ?1 ELSE shots.url != excluded.url END`
+  ).bind(now, JSON.stringify(Object.fromEntries(pending)), JSON.stringify([...recover]), maxAttempts));
   const results = await db.batch(statements);
   return pending.size ? results.at(-1)?.meta.changes ?? 0 : 0;
 }
@@ -157,8 +161,7 @@ export async function claimJobs(
   db: D1Database,
   agentId: string,
   max: number,
-  leaseSec: number,
-  maxAttempts = 3
+  leaseSec: number
 ): Promise<Job[]> {
   const now = nowSec();
   const { results } = await db
@@ -172,18 +175,15 @@ export async function claimJobs(
           ORDER BY priority DESC, enqueued_at ASC
           LIMIT ?
        )
-       RETURNING url_key, url, attempts,
-         CASE WHEN attempts > ? THEN (SELECT payload FROM stories WHERE stories.url_key = shots.url_key
-           ORDER BY seen_at DESC LIMIT 1) END AS story_payload`
+       RETURNING url_key, url, attempts`
     )
-    .bind(now + leaseSec, agentId, now, max, maxAttempts)
-    .all<{ url_key: string; url: string; attempts: number; story_payload: string | null }>();
+    .bind(now + leaseSec, agentId, now, max)
+    .all<{ url_key: string; url: string; attempts: number }>();
 
   return (results ?? []).map((r) => ({
     urlKey: r.url_key,
     url: r.url,
     attempts: r.attempts,
-    storyPayload: r.story_payload,
   }));
 }
 
@@ -196,8 +196,7 @@ export async function staleJobs(
   const now = nowSec();
   const { results } = await db
     .prepare(
-      `SELECT s.url_key, s.url, s.attempts,
-              (SELECT st.payload FROM stories st WHERE st.url_key = s.url_key ORDER BY st.seen_at DESC LIMIT 1) AS story_payload
+      `SELECT s.url_key, s.url, s.attempts
          FROM shots s
         WHERE s.status IN ('pending', 'retry')
           AND s.next_retry_at <= ?
@@ -206,26 +205,45 @@ export async function staleJobs(
         LIMIT ?`
     )
     .bind(now, now - olderThanSec, max)
-    .all<{ url_key: string; url: string; attempts: number; story_payload: string | null }>();
+    .all<{ url_key: string; url: string; attempts: number }>();
 
   return (results ?? []).map((r) => ({
     urlKey: r.url_key,
     url: r.url,
     attempts: r.attempts,
-    storyPayload: r.story_payload,
   }));
 }
 
-/** Return abandoned leases to the pool (an agent that slept mid-job). */
-export async function reclaimExpiredLeases(db: D1Database): Promise<number> {
+/**
+ * An expired lease counts as an attempt: a page that stops its renderer cannot
+ * report the failure. The random delay separates that page from the other jobs
+ * of the same batch. The limits match markFailed, so one late retry stays possible.
+ */
+export async function reclaimExpiredLeases(db: D1Database, maxAttempts: number): Promise<number> {
+  const now = nowSec();
   const res = await db
     .prepare(
-      `UPDATE shots SET status = 'pending', claimed_by = NULL, lease_until = 0
-        WHERE status = 'claimed' AND lease_until < ?`
+      `UPDATE shots SET attempts = attempts + 1, last_error = 'lease expired',
+          status = CASE WHEN attempts + 1 = ?1 OR attempts > ?1 THEN 'dead' ELSE 'retry' END,
+          next_retry_at = ?2 + CASE WHEN attempts + 1 = ?1 THEN 21600
+            ELSE MIN(300 << (2 * MIN(attempts, 5)), 86400) END + ABS(RANDOM() % 300),
+          claimed_by = NULL, lease_until = 0
+        WHERE status = 'claimed' AND lease_until < ?2`
     )
-    .bind(nowSec())
+    .bind(maxAttempts, now)
     .run();
   return res.meta?.changes ?? 0;
+}
+
+/** Give a lease back without an attempt, when the renderer and not the page is at fault. */
+export async function releaseJob(db: D1Database, urlKey: string): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE shots SET status = 'pending', claimed_by = NULL, lease_until = 0
+        WHERE url_key = ? AND status = 'claimed'`
+    )
+    .bind(urlKey)
+    .run();
 }
 
 export async function markOk(
@@ -485,20 +503,21 @@ export async function pruneExpiredShots(
 
 /**
  * Enqueue a recycled or missing HN story URL if it belongs to a known story in
- * D1 and is not already queued, claimed, completed, or dead. Uses current
+ * D1 and is not already queued, claimed, completed, or dead. The URL comes from
+ * the story, because the caller is an anonymous visitor. Uses current
  * timestamp so active-passive failover (Azure Hermes first, Cloudflare backstop
  * only when Azure is offline) is preserved.
  */
 export async function enqueuePriority(
   db: D1Database,
-  urlKey: string,
-  url: string
+  urlKey: string
 ): Promise<'queued' | 'exists' | 'unknown_story'> {
   const known = await db
-    .prepare(`SELECT 1 AS ok FROM stories WHERE url_key = ? LIMIT 1`)
+    .prepare(`SELECT payload FROM stories WHERE url_key = ? LIMIT 1`)
     .bind(urlKey)
-    .first<{ ok: number }>();
-  if (!known) return 'unknown_story';
+    .first<{ payload: string }>();
+  const url = known && captureUrl(JSON.parse(known.payload).url);
+  if (!url) return 'unknown_story';
 
   const res = await db
     .prepare(
@@ -530,6 +549,13 @@ export interface RumBucketUpdate {
   sumMs: number;
 }
 
+/**
+ * Anonymous clients cause these writes, and the queue uses the same daily D1
+ * quota. Each write adds at least one event, so this also limits the writes:
+ * 9 rows x 3000 = 27,000 of the 100,000 per day on the free plan.
+ */
+export const RUM_DAILY_EVENTS = 3_000;
+
 export async function recordRumBatch(
   db: D1Database,
   day: string,
@@ -546,7 +572,8 @@ export async function recordRumBatch(
        b2       = rum_daily.b2 + excluded.b2,
        b3       = rum_daily.b3 + excluded.b3,
        err      = rum_daily.err + excluded.err,
-       sum_ms   = rum_daily.sum_ms + excluded.sum_ms`
+       sum_ms   = rum_daily.sum_ms + excluded.sum_ms
+     WHERE rum_daily.b0 + rum_daily.b1 + rum_daily.b2 + rum_daily.b3 + rum_daily.err < ${RUM_DAILY_EVENTS}`
   );
   await db.batch(
     updates.map((u) =>

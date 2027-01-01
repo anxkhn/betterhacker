@@ -1,0 +1,7 @@
+# Ubuntu blocks user namespaces for programs without a profile, and the Chromium sandbox needs them.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile betterhacker-chromium /opt/betterhacker/agent/.runtime/browsers/chromium-*/chrome-linux*/chrome flags=(unconfined) {
+  userns,
+}
